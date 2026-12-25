@@ -1,0 +1,9 @@
+/// The table a game is played at: who sits where, whose turn it is, and the HTTP API to it all.
+Package {
+    name: "table"
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "chess" }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

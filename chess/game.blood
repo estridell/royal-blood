@@ -1,0 +1,45 @@
+/// A game: a position and how it came about.
+namespace chess
+
+@derive(Copy, Eq, Show)
+pub enum Status { Playing, Check, Checkmate, Stalemate, Draw }
+
+pub struct Game {
+    pub position: Position
+    /// Every move so far, in UCI notation.
+    pub moves: Vec<str>
+    priv seen: Vec<str>
+}
+
+pub fn Game.new() -> Game {
+    let position = Position.start()
+    Game { position, moves: [], seen: [position.key()] }
+}
+
+pub fn Game.play(mut g: Game, uci: str) fails { IllegalMove } {
+    let .Some(m) = Move.parse(uci) else { fail IllegalMove {} }
+    if g.status().is_over() || !g.position.legal().contains(m) { fail IllegalMove {} }
+    g.position = g.position.after(m)
+    g.seen.push(g.position.key())
+    g.moves.push(m.uci())
+}
+
+pub fn Game.status(g: Game) -> Status {
+    let p = g.position
+    let in_check = p.in_check(p.turn)
+    if p.legal().is_empty() { return if in_check { .Checkmate } else { .Stalemate } }
+    let now = p.key()
+    let times: u64 = 0
+    for key in g.seen { if key == now { times += 1 } }
+    if times >= 3 || p.quiet >= 100 || is_bare(p) { return .Draw }
+    if in_check { .Check } else { .Playing }
+}
+
+pub fn Status.is_over(s: Status) -> bool { s is .Checkmate | .Stalemate | .Draw }
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Playing => "playing", .Check => "check", .Checkmate => "checkmate"
+        .Stalemate => "stalemate", .Draw => "draw"
+    }
+}

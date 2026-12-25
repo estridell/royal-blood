@@ -1,0 +1,12 @@
+/// Puts the board's files next to the API.
+namespace app
+
+/// Answers `/api` with the app it wraps, and everything else from `folder`.
+pub layer WithFiles(folder: view std.path.OsPath): http.App needs { http.App, std.sys.Fs } {
+    fn handle(mut req: http.Request) -> http.Response {
+        let path = std.text.from_utf8_slice(req.path()) ?? "/"
+        if path.starts_with("/api") { return http.App.handle(mut req) }
+        http.serve_file(folder, path, req, http.FileOptions { cache_control: .Some("no-cache") })
+    }
+    ..
+}

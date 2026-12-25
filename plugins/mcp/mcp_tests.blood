@@ -1,0 +1,8 @@
+namespace mcp_player
+
+test "draws the board as text" {
+    let lines = picture("4k3/8/8/8/8/8/P7/4K3 w - - 0 1").split("\n")
+    assert lines[0] == "8  . . . . k . . ."
+    assert lines[6] == "2  P . . . . . . ."
+    assert lines[8] == "   a b c d e f g h"
+}

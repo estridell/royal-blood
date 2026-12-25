@@ -1,0 +1,50 @@
+/// Plays a seat with Stockfish, or any other engine that speaks UCI.
+///
+/// `STOCKFISH` is the program to run (default `stockfish`), `STOCKFISH_ELO` weakens it
+/// (1320 to 3190), and `STOCKFISH_MS` is how long it thinks about a move (default 500).
+namespace stockfish
+
+pub struct EngineQuit {}
+
+/// Sends `commands`, then returns the rest of the first line that starts with `answer`.
+priv fn ask(
+    mut engine: std.sys.IoChild, commands: str, answer: str,
+) -> str fails { std.sys.IoError, EngineQuit } {
+    engine.write_all(std.bytes.of_str(commands))?
+    let heard = std.bytes.Bytes.new()
+    loop {
+        if engine.read_stdout_some(mut heard)? == 0 { fail EngineQuit {} }
+        let text = heard.to_str() ?? ""
+        // The last line may still be on its way.
+        let lines = text.split("\n")
+        for i in 0..lines.len() - 1 {
+            if lines[i].starts_with(answer) { return lines[i].replace(answer, "").trim() }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Call.FromClient
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
+    } {
+        let program = std.sys.Env.var("STOCKFISH") ?? "stockfish"
+        let think = std.sys.Env.var("STOCKFISH_MS") ?? "500"
+        let .Ok(engine) = try std.sys.spawn_io(std.sys.command(program), std.sys.SpawnOptions.piped()) else {
+            std.sys.Stdio.eprintln("stockfish: can't run $program; install it or set STOCKFISH")
+            return 1
+        }
+        let played: Option<()> = try {
+            if std.sys.Env.var("STOCKFISH_ELO") is .Some(elo) {
+                engine.write_all(std.bytes.of_str("setoption name UCI_LimitStrength value true\nsetoption name UCI_Elo value $elo\n"))?
+            }
+            ask(mut engine, "isready\n", "readyok")?
+            table.play_seat({ game =>
+                let line: Option<str> = try ask(mut engine, "position fen ${game.fen}\ngo movetime $think\n", "bestmove ")
+                line.map { move it => it.split(" ")[0].clone() }
+            })?
+        }
+        engine.abort()
+        if played.is_some() { 0 } else { 1 }
+    }
+}

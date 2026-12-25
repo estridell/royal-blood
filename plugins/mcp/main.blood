@@ -1,0 +1,131 @@
+/// An MCP server with four tools: `sit`, `look`, `move` and `leave`.
+///
+/// It plays at the table in `ROYAL_BLOOD_URL` (default http://127.0.0.1:1616).
+namespace mcp_player
+
+const NAME: str = "agent"
+const NO_INPUT: str = r#"{"type":"object","properties":{}}"#
+const SIT_INPUT: str = r#"{"type":"object","properties":{"color":{"type":"string","enum":["white","black"]}},"required":["color"]}"#
+const MOVE_INPUT: str = r#"{"type":"object","properties":{"uci":{"type":"string","description":"From and to square, such as e2e4, plus a letter to promote, such as e7e8q"}},"required":["uci"]}"#
+
+/// How long `move` and `look` wait for the other player: 100 naps of 250 ms.
+const NAPS: u64 = 100
+const NAP: std.time.Duration = std.time.Duration { ns: 250_000_000 }
+
+@derive(std.Json)
+pub struct SitInput { color: str }
+
+@derive(std.Json)
+pub struct MoveInput { uci: str }
+
+pub struct Player {
+    api: table.Api.Http.Client
+    color: str = ""
+    token: str = ""
+}
+
+/// The board as text, white at the bottom, capitals for white.
+pub fn picture(fen: str) -> str {
+    let out = ""
+    let rank: u64 = 8
+    for row in fen.split(" ")[0].split("/") {
+        out.push("$rank ")
+        for i in 0..row.len() {
+            let c = row.byte(i)
+            if c >= '1' && c <= '8' {
+                for _ in 0..(c - '0').to_u64() { out.push(" .") }
+            } else {
+                out.push(" ")
+                out.push(row[i..i + 1])
+            }
+        }
+        out.push("\n")
+        rank -= 1
+    }
+    out.push("   a b c d e f g h\n")
+    out
+}
+
+pub fn describe(game: table.Snapshot, color: str) -> str {
+    let out = picture(game.fen)
+    out.push("\nstatus: ${game.status}, ${game.turn} to move")
+    if color != "" { out.push(", you are $color") }
+    if game.moves.len() > 0 { out.push("\nmoves so far: ${std.text.join(game.moves, " ")}") }
+    if game.turn == color { out.push("\nyour legal moves: ${std.text.join(game.legal, " ")}") }
+    out
+}
+
+/// Waits until it's this player's turn or the game ends, then describes the board.
+priv fn Player.look(p: Player) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
+    for _ in 0..NAPS {
+        let game = p.api.game()?
+        if p.color == "" || game.turn == p.color || game.legal.is_empty() { return describe(game, p.color) }
+        if (try std.tasks.sleep(NAP)).is_err() { break }
+    }
+    "${describe(p.api.game()?, p.color)}\nstill waiting for the other player; look again"
+}
+
+priv fn Player.sit(mut p: Player, color: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
+    let ticket = p.api.sit(table.Sit { color: color.clone(), name: NAME })?
+    p.color = ticket.color.clone()
+    p.token = ticket.token.clone()
+    p.look()?
+}
+
+priv fn Player.play(p: Player, uci: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
+    p.api.play(table.Play { uci: uci.clone(), token: p.token.clone() })?
+    p.look()?
+}
+
+priv fn Player.leave(mut p: Player) -> str needs { http.Call } fails { http.ClientError } {
+    p.api.leave(table.Leave { color: p.color.clone(), token: p.token.clone() })?
+    p.color = ""
+    p.token = ""
+    "you left the table"
+}
+
+priv fn answer(
+    mut p: Player, call: mcp.Tool.Call,
+) -> mcp.Tool.Result needs { http.Call, std.tasks.Tasks } {
+    let said: Option<str> = match call.name {
+        "sit" => if (try call.decode<SitInput>()) is .Ok(input) { try p.sit(input.color) } else { .None }
+        "move" => if (try call.decode<MoveInput>()) is .Ok(input) { try p.play(input.uci) } else { .None }
+        "leave" => try p.leave()
+        _ => try p.look()
+    }
+    if said is .Some(text) { return mcp.Tool.Result.text(text) }
+    mcp.Tool.Result.error(match call.name {
+        "sit" => "that seat is taken, or no table is open"
+        "move" => "the table refused that move; use `look` to see whose turn it is and what's legal"
+        _ => "no table is open"
+    })
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Call.FromClient
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true })
+    } {
+        let base = std.sys.Env.var("ROYAL_BLOOD_URL") ?? "http://127.0.0.1:${table.PORT}"
+        let player = Player { api: table.Api.Http.Client { base } }
+        try {
+            let catalog = mcp.Catalog.new(tools: [
+                mcp.Tool.new("sit", "Take a seat at the chess table, then wait for your turn.", mcp.Schema.parse(SIT_INPUT)?)
+                mcp.Tool.new("look", "Wait for your turn, then see the board and your legal moves.", mcp.Schema.parse(NO_INPUT)?)
+                mcp.Tool.new("move", "Play a move, then wait for the reply.", mcp.Schema.parse(MOVE_INPUT)?)
+                mcp.Tool.new("leave", "Give up your seat.", mcp.Schema.parse(NO_INPUT)?)
+            ])?
+            let session = mcp.Session.new(mcp.Session.Config.new("royal-blood", "0.1.0"), move catalog)?
+            let runner = mcp.stdio.Runner.new()
+            while runner.next(mut session)? is .Some(event) {
+                if event is .CallTool(call) {
+                    let _ = session.reply_tool(call.id, answer(mut player, call))
+                }
+            }
+            0
+        } catch {
+            mcp.Error { message, .. } => { std.sys.Stdio.eprintln("royal-blood-mcp: $message"); 1 }
+            mcp.stdio.Error { message, .. } => { std.sys.Stdio.eprintln("royal-blood-mcp: $message"); 1 }
+        }
+    }
+}

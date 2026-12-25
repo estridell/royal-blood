@@ -1,0 +1,123 @@
+/// FEN for positions, UCI (`e2e4`, `e7e8q`) for moves.
+namespace chess
+
+pub fn Kind.letter(k: Kind) -> str {
+    match k {
+        .Pawn => "p", .Knight => "n", .Bishop => "b", .Rook => "r", .Queen => "q", .King => "k"
+    }
+}
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Pawn => "pawn", .Knight => "knight", .Bishop => "bishop"
+        .Rook => "rook", .Queen => "queen", .King => "king"
+    }
+}
+
+priv fn kind_of(letter: u8) -> Option<Kind> {
+    for i in 0..6u64 {
+        if LETTERS.byte(i) == letter { return .Some(KINDS[i]) }
+    }
+    .None
+}
+
+priv fn Piece.letter(it: Piece) -> str {
+    let letter = it.kind.letter()
+    if it.color is .White { letter.upper() } else { letter }
+}
+
+pub fn square_name(square: u64) -> str {
+    let files = "abcdefgh"
+    let file: view str = files[square % 8..square % 8 + 1]
+    "$file${square / 8 + 1}"
+}
+
+priv fn square_at(text: str, at: u64) -> Option<u64> {
+    if text.len() < at + 2 { return .None }
+    let file = text.byte(at)
+    let rank = text.byte(at + 1)
+    if file < 'a' || file > 'h' || rank < '1' || rank > '8' { return .None }
+    .Some((rank - '1').to_u64() * 8 + (file - 'a').to_u64())
+}
+
+pub fn Move.uci(m: Move) -> str {
+    let end = if m.promotion is .Some(kind) { kind.letter() } else { "" }
+    "${square_name(m.from)}${square_name(m.to)}$end"
+}
+
+pub fn Move.parse(text: str) -> Option<Move> {
+    let .Some(from) = square_at(text, 0) else { return .None }
+    let .Some(to) = square_at(text, 2) else { return .None }
+    if text.len() == 4 { return .Some(Move { from, to }) }
+    if text.len() != 5 { return .None }
+    let .Some(kind) = kind_of(text.byte(4)) else { return .None }
+    .Some(Move { from, to, promotion: .Some(kind) })
+}
+
+/// The FEN fields that decide whether two positions are the same.
+pub fn Position.key(p: Position) -> str {
+    let out = ""
+    for row in 0..8u64 {
+        if row > 0 { out.push("/") }
+        let gap: u64 = 0
+        for file in 0..8u64 {
+            if p.board[(7 - row) * 8 + file] is .Some(it) {
+                if gap > 0 { out.push("$gap") }
+                gap = 0
+                out.push(it.letter())
+            } else {
+                gap += 1
+            }
+        }
+        if gap > 0 { out.push("$gap") }
+    }
+    out.push(if p.turn is .White { " w " } else { " b " })
+    let any = false
+    for i in 0..4u64 {
+        if p.castling[i] {
+            any = true
+            out.push((["K", "Q", "k", "q"])[i])
+        }
+    }
+    if !any { out.push("-") }
+    out.push(" ")
+    out.push(if p.en_passant is .Some(square) { square_name(square) } else { "-" })
+    out
+}
+
+pub fn Position.fen(p: Position) -> str { "${p.key()} ${p.quiet} ${p.number}" }
+
+pub fn Position.parse(fen: str) -> Position fails { BadFen } {
+    let fields = fen.trim().split(" ")
+    if fields.len() != 6 { fail BadFen {} }
+    let board: [Option<Piece>; 64] = [.None; 64]
+    let rows = fields[0].split("/")
+    if rows.len() != 8 { fail BadFen {} }
+    for r in 0..8u64 {
+        let file: u64 = 0
+        for i in 0..rows[r].len() {
+            let c = rows[r].byte(i)
+            if c >= '1' && c <= '8' {
+                file += (c - '0').to_u64()
+            } else {
+                let is_white = c < 'a'
+                let .Some(kind) = kind_of(c | 32) else { fail BadFen {} }
+                if file > 7 { fail BadFen {} }
+                board[(7 - r) * 8 + file] = .Some(Piece { color: if is_white { .White } else { .Black }, kind })
+                file += 1
+            }
+        }
+        if file != 8 { fail BadFen {} }
+    }
+    Position {
+        board
+        turn: if fields[1] == "w" { .White } else { .Black }
+        castling: [
+            fields[2].contains("K"), fields[2].contains("Q"),
+            fields[2].contains("k"), fields[2].contains("q"),
+        ]
+        en_passant: square_at(fields[3], 0)
+        quiet: std.num.parse_u64(fields[4]) ?? fail BadFen {}
+        number: std.num.parse_u64(fields[5]) ?? fail BadFen {}
+    }
+}

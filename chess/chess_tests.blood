@@ -1,0 +1,59 @@
+namespace chess
+
+const START: str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+/// Counts the positions `depth` moves away. The right answers are well known:
+/// https://www.chessprogramming.org/Perft_Results
+priv fn perft(p: Position, depth: u64) -> u64 {
+    let moves = p.legal()
+    if depth == 1 { return moves.len() }
+    let total: u64 = 0
+    for m in moves { total += perft(p.after(m), depth - 1) }
+    total
+}
+
+test "perft: the start position" {
+    assert perft(Position.start(), 4) == 197_281
+}
+
+test "perft: castling, pins and checks" {
+    let p = Position.parse("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")?
+    assert perft(p, 3) == 97_862
+}
+
+test "perft: en passant that uncovers a check" {
+    assert perft(Position.parse("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1")?, 4) == 43_238
+}
+
+test "perft: promotions" {
+    let p = Position.parse("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1")?
+    assert perft(p, 3) == 9_467
+}
+
+test "FEN survives a round trip" {
+    let fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R b Kq e3 4 17"
+    assert Position.parse(fen)?.fen() == fen
+    assert (try Position.parse("nonsense")).is_err()
+}
+
+test "the fool's mate ends the game" {
+    let g = Game.new()
+    for m in ["f2f3", "e7e5", "g2g4", "d8h4"] { g.play(m)? }
+    assert g.status() == .Checkmate
+    assert g.position.turn == .White
+    assert (try g.play("a2a3")).is_err()
+}
+
+test "an illegal move changes nothing" {
+    let g = Game.new()
+    for m in ["e2e5", "e7e5", "zz", ""] { assert (try g.play(m)).is_err() }
+    assert g.position.fen() == START
+}
+
+test "the same position three times is a draw" {
+    let g = Game.new()
+    for _ in 0..2u64 {
+        for m in ["g1f3", "g8f6", "f3g1", "f6g8"] { g.play(m)? }
+    }
+    assert g.status() == .Draw
+}

@@ -1,0 +1,59 @@
+namespace table
+
+priv fn person(name: str) -> Seat { Seat { name: name.clone(), token: name.clone(), is_plugin: false } }
+
+priv fn is_refused(outcome: Option<()>) -> bool { outcome.is_none() }
+
+test "the host plays both sides of an empty table" {
+    let t = Table.new("host")
+    t.play("e2e4", "host")?
+    t.play("e7e5", "host")?
+    assert t.snapshot().moves == ["e2e4", "e7e5"]
+    assert is_refused(try t.play("d2d4", "guess"))
+}
+
+test "a seat belongs to whoever took it first" {
+    let t = Table.new("host")
+    t.sit(.White, person("ada"))?
+    assert (try t.sit(.White, person("eve"))).is_err()
+    assert is_refused(try t.play("e2e4", "host"))
+    t.play("e2e4", "ada")?
+    assert (try t.leave(.White, "eve")).is_err()
+    t.leave(.White, "ada")?
+    assert t.snapshot().white == ""
+}
+
+test "a plugin replaces a plugin but not a person" {
+    let t = Table.new("host")
+    t.offer(["random", "stockfish"])
+    t.invite(.Black, "random", "1")?
+    t.invite(.Black, "stockfish", "2")?
+    assert !t.sits(.Black, "1") && t.sits(.Black, "2")
+    assert is_refused(try t.invite(.Black, "../sh", "3"))
+    t.sit(.White, person("ada"))?
+    assert is_refused(try t.invite(.White, "random", "4"))
+}
+
+test "every change gets a new version" {
+    let t = Table.new("host")
+    let before = t.snapshot().version
+    t.play("e2e4", "host")?
+    t.restart("host")?
+    assert t.snapshot().version == before + 2
+    assert t.snapshot().legal.len() == 20
+}
+
+test "a game over HTTP" {
+    let shared = std.sync.Shared.new_mutex(Table.new("host"))
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { std.sys.Random.Fixed, Api.Live(shared), Api.Http.App, http.Call.Loopback } {
+        let api = Api.Http.Client { base: "http://table" }
+        let ticket = api.sit(Sit { color: "white", name: "ada" })?
+        let game = api.play(Play { uci: "e2e4", token: ticket.token.clone() })?
+        assert game.turn == "black" && game.white == "ada"
+        assert (try api.play(Play { uci: "e2e4", token: "host" })).is_err()
+        assert (try api.sit(Sit { color: "green", name: "eve" })).is_err()
+        assert (try api.invite(Invite { color: "black", name: "x", token: ticket.token.clone() })).is_err()
+        assert api.game()? == game
+    }
+}

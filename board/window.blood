@@ -1,0 +1,207 @@
+/// Draws the board, whose turn it is, and who you play.
+namespace board
+
+const SQUARE: f32 = 60.0
+const MARGIN: f32 = 24.0
+/// OpenMono's cell is 0.6 em wide.
+const TEXT: f32 = 11.0
+const CELL: f32 = 6.6
+const CHOICES: [chess.Kind; 4] = [.Queen, .Rook, .Bishop, .Knight]
+const FILES: [str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+@derive(Copy)
+struct Look {
+    page: ui.Color
+    bar: ui.Color
+    line: ui.Color
+    soft_line: ui.Color
+    light: ui.Color
+    moved: ui.Color
+    picked: ui.Color
+    control: ui.Color
+    hover: ui.Color
+    text: ui.Color
+    dim: ui.Color
+    faint: ui.Color
+    red: ui.Color
+    bone: Ink
+    blood: Ink
+}
+
+priv fn look() -> Look {
+    Look {
+        page: rgb(0x0c0c0c), bar: rgb(0x131211), line: rgb(0x23211e), soft_line: rgb(0x1a1816)
+        light: rgb(0x1a1816), moved: rgb(0x26231f), picked: rgb(0x35151b)
+        control: rgb(0x151413), hover: rgb(0x22201d)
+        text: rgb(0xefeee9), dim: rgb(0x9a958c), faint: rgb(0x635f56), red: rgb(0xe0213c)
+        bone: Ink { deep: rgb(0x6b665d), body: rgb(0xa8a399), high: rgb(0xd2cec5), glow: rgb(0xefeee9), shine: rgb(0xffffff) }
+        blood: Ink { deep: rgb(0xa31429), body: rgb(0xe0213c), high: rgb(0xf54860), glow: rgb(0xff9aa8), shine: rgb(0xfaf1ec) }
+    }
+}
+
+priv fn text_width(words: str) -> f32 { words.len().to_f32() * CELL + 1.0 }
+
+priv fn text(mut v: ui.View<Msg>, key: str, words: str, ink: ui.Color) {
+    let st = v.style(ui.Style { font: ui.Font.sized(TEXT, ui.FACE_MONO), color: .Some(ink), transition: .Snap })
+    v.text_box(key, words, .Fixed(text_width(words)), .Fixed(14.0), st)
+}
+
+priv fn rule(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
+    v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink) }) })
+}
+
+/// A small framed button around `face`.
+priv fn button(mut v: ui.View<Msg>, name: str, width: f32, p: Look, msg: Msg, face: (mut ui.View<Msg>) -> ()) {
+    v.stack(name, ui.Box { w: .Fixed(width), h: .Fixed(28.0) }) { mut v =>
+        let frame = v.style(ui.Style {
+            radius: 3.0, bg: .Some(p.control), hover_bg: .Some(p.hover)
+            border_w: 1.0, border: .Some(p.line), color: .Some(ui.Color.clear())
+        })
+        v.button_box("b", name, .Fill, .Fill, frame, msg)
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            face(mut v)
+        }
+    }
+}
+
+/// A word you can choose, underlined when chosen.
+priv fn tab(mut v: ui.View<Msg>, name: str, is_chosen: bool, p: Look, msg: Msg) {
+    v.stack(name, ui.Box { w: .Fixed(text_width(name)), h: .Fixed(28.0) }) { mut v =>
+        let is_near = v.is_hovered(v.scope_id().child("b"))
+        let clear = ui.Color.clear()
+        v.button_box("b", name, .Fill, .Fill, v.style(ui.Style { bg: .Some(clear), color: .Some(clear) }), msg)
+        v.describe(if is_chosen { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        v.col("face", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 3.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+            v.decorative()
+            text(mut v, "t", name, if is_chosen { p.red } else if is_near { p.text } else { p.dim })
+            let line = ui.Style { bg: .Some(p.red), opacity: if is_chosen { 1.0 } else { 0.0 }, transition: .Snap }
+            v.rect("u", ui.Box { h: .Fixed(1.5), style: v.style(line) })
+        }
+    }
+}
+
+priv fn print(mut v: ui.View<Msg>, it: Print, width: f32, p: Look) {
+    let ink = if it.piece is .Some(piece) && piece.color is .White { p.bone } else { p.blood }
+    v.col_rev("ink", print_rev(it), ui.Box { h: .Fixed(PIECE_H) }) { mut v =>
+        for strip in 0..STRIPS {
+            v.col_ix(strip, ui.Box { h: .Fixed(STRIP_H) }) { mut v =>
+                v.canvas_static("c", ui.Size { w: width, h: STRIP_H }) { mut c =>
+                    print_strip(mut c, it, ink, p.dim, strip, width)
+                }
+            }
+        }
+    }
+}
+
+priv fn square(mut v: ui.View<Msg>, s: State, at: u64, column: u64, p: Look) {
+    let is_light = (at / 8 + at % 8) % 2 == 1
+    let is_last = s.last is .Some(m) && (m.from == at || m.to == at)
+    let is_picked = s.selected == .Some(at)
+    let is_mated = s.game is .Some(game) && (game.status == "checkmate" || game.status == "check")
+    let is_king = is_mated && s.position.king(s.position.turn) == .Some(at)
+    let bg = if is_picked || is_king { p.picked } else if is_last { p.moved } else if is_light { p.light } else { p.page }
+    v.stack_ix(column, ui.Box { w: .Fixed(SQUARE), h: .Fixed(SQUARE) }) { mut v =>
+        let is_near = v.is_hovered(v.scope_id().child("b"))
+        v.button_box("b", chess.square_name(at), .Fill, .Fill,
+            v.style(ui.Style { bg: .Some(bg), color: .Some(ui.Color.clear()), transition: .Snap }), .Tap(at))
+        let has_landed = s.last is .Some(m) && m.to == at
+        let it = Print {
+            piece: s.position.board[at], is_target: s.is_target(at)
+            is_near, age: if has_landed { s.age } else { REST }
+        }
+        if it.piece.is_none() && !it.is_target { return }
+        v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v =>
+            v.decorative()
+            print(mut v, it, SQUARE, p)
+        }
+    }
+}
+
+priv fn label(mut v: ui.View<Msg>, key: str, words: str, w: f32, h: f32, p: Look) {
+    let st = v.style(ui.Style { font: ui.Font.aligned(10.0, ui.FACE_MONO, .Center), color: .Some(p.faint) })
+    v.text_box(key, words, .Fixed(w), .Fixed(h), st)
+}
+
+priv fn board(mut v: ui.View<Msg>, s: State, p: Look) {
+    v.col("board", ui.Box { w: .Fixed(MARGIN * 2.0 + SQUARE * 8.0) }) { mut v =>
+        for row in 0..8u64 {
+            let rank = if s.is_flipped { row } else { 7 - row }
+            v.row_ix(row, ui.Box { h: .Fixed(SQUARE), align: .Center }) { mut v =>
+                label(mut v, "rank", "${rank + 1}", MARGIN, 12.0, p)
+                for column in 0..8u64 {
+                    let file = if s.is_flipped { 7 - column } else { column }
+                    square(mut v, s, rank * 8 + file, column, p)
+                }
+            }
+        }
+        v.row("files", ui.Box { h: .Fixed(MARGIN), align: .Center, pad: ui.Insets { left: MARGIN } }) { mut v =>
+            for column in 0..8u64 {
+                let file = if s.is_flipped { 7 - column } else { column }
+                label(mut v, FILES[file], FILES[file], SQUARE, 12.0, p)
+            }
+        }
+    }
+}
+
+/// The red army is black to the rules, but nobody looking at it would say so.
+priv fn army(color: chess.Color) -> str { if color is .White { "white" } else { "red" } }
+
+priv fn headline(s: State) -> str {
+    let .Some(game) = s.game else { return "connecting" }
+    let turn = s.position.turn
+    match game.status {
+        "checkmate" => "checkmate, ${army(turn.other())} wins"
+        "stalemate" => "stalemate"
+        "draw" => "draw"
+        "check" => "${army(turn)} is in check"
+        _ => "${army(turn)} to move"
+    }
+}
+
+/// Who plays the far side: a person, or one of the plugins.
+priv fn rivals(mut v: ui.View<Msg>, s: State, game: Game, p: Look) {
+    let rival = if s.is_flipped { game.white.clone() } else { game.black.clone() }
+    let is_plugin = game.opponents.contains(rival)
+    tab(mut v, if rival.is_empty() || is_plugin { "human" } else { rival }, !is_plugin, p, .Dismiss)
+    for i in 0..game.opponents.len() {
+        tab(mut v, game.opponents[i], game.opponents[i] == rival, p, .Invite(i))
+    }
+}
+
+priv fn footer(mut v: ui.View<Msg>, s: State, p: Look) {
+    v.row("foot", ui.Box { h: .Fixed(46.0), align: .Center, gap: 14.0, pad: ui.Insets { left: MARGIN, right: MARGIN } }) { mut v =>
+        if s.promoting.is_some() {
+            text(mut v, "ask", "promote to", p.text)
+            for kind in CHOICES { tab(mut v, kind.name(), false, p, .Promote(kind)) }
+            return
+        }
+        if s.role != .Watcher { button(mut v, "new", 42.0, p, .Restart) { mut v => text(mut v, "t", "new", p.red) } }
+        button(mut v, "flip", 42.0, p, .Flip) { mut v => text(mut v, "t", "flip", p.text) }
+        text(mut v, "headline", headline(s), p.text)
+        v.space()
+        if s.game is .Some(game) {
+            match s.role {
+                .Host => rivals(mut v, s, game, p)
+                .Watcher => if game.white.is_empty() || game.black.is_empty() {
+                    button(mut v, "sit down", 72.0, p, .Sit) { mut v => text(mut v, "t", "sit down", p.red) }
+                }
+                .White | .Black => button(mut v, "leave", 52.0, p, .Leave) { mut v => text(mut v, "t", "leave", p.text) }
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let p = look()
+    v.key(NEWS, ui.Mods {}, .News)
+    v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.page) }) }) { mut v =>
+        v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
+            board(mut v, s, p)
+        }
+        rule(mut v, "bottom", p.soft_line)
+        footer(mut v, s, p)
+    }
+}

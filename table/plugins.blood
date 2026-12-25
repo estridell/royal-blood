@@ -1,0 +1,65 @@
+/// Runs the plugins that sit at a table.
+namespace table
+
+const BEAT: std.time.Duration = std.time.Duration { ns: 200_000_000 }
+
+/// The programs in `folder`, by file name. Drop one in and it shows up.
+priv fn plugins_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        let .Ok(stat) = try std.sys.Fs.stat_follow_os(.from_str(std.path.join(folder, entry.name))) else { continue }
+        if stat.kind is .File && stat.mode & 0o111 != 0 && !entry.hidden { names.push(entry.name.clone()) }
+    }
+    names.sort()
+    names
+}
+
+/// Where plugins live, and what they are started with.
+pub struct Plugins {
+    pub folder: str
+    pub url: str
+    /// `KEY=VALUE` pairs. Threads can't read the environment, so collect it before you fork.
+    pub env: Vec<str>
+}
+
+/// Runs whichever plugin sits at `color`, one at a time, until the task scope is cancelled.
+pub fn keep_seat(
+    shared: view Shared<Mutex<Table>>, color: chess.Color, plugins: Plugins,
+) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    loop {
+        let found = plugins_in(plugins.folder)
+        shared.with_mutex { mut t => t.offer(found.clone()) }
+        if shared.with_mutex({ t => t.plugin(color) }) is .Some(seat) {
+            try {
+                run_plugin(shared, color, plugins, seat)?
+            } catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("royal-blood: can't run ${seat.name}")
+            }
+            shared.with_mutex { mut t =>
+                if t.sits(color, seat.token) { t.leave(color, seat.token) ?? () }
+            }
+        }
+        if (try std.tasks.sleep(BEAT)).is_err() { return }
+    }
+}
+
+/// Returns once the plugin exits, loses its seat, or the task scope is cancelled.
+priv fn run_plugin(
+    shared: view Shared<Mutex<Table>>, color: chess.Color, plugins: Plugins, seat: Seat,
+) needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let env = plugins.env.clone()
+    env.push("ROYAL_BLOOD_URL=${plugins.url}")
+    env.push("ROYAL_BLOOD_COLOR=${color.name()}")
+    env.push("ROYAL_BLOOD_TOKEN=${seat.token}")
+    let path = std.path.join(plugins.folder, seat.name)
+    let command = std.sys.Command { env: .Some(env), ..std.sys.command(path) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true
+    })?
+    loop {
+        let is_done = (child.try_wait() ?? .None).is_some()
+        let is_seated = shared.with_mutex { t => t.sits(color, seat.token) }
+        if is_done || !is_seated || (try std.tasks.sleep(BEAT)).is_err() { break }
+    }
+    child.abort()
+}

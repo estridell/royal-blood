@@ -1,0 +1,134 @@
+/// The state of a table, without any I/O.
+///
+/// A move needs the token of the side to play. You get one by sitting down. The host's token
+/// also plays for an empty seat, which is how two people share one screen.
+namespace table
+
+pub struct IllegalMove {}
+pub struct SeatTaken {}
+pub struct NotAllowed {}
+pub struct NoSuchOpponent {}
+
+@derive(std.Json, Eq, Show)
+pub struct Snapshot {
+    /// Goes up with every change.
+    version: u64
+    fen: str
+    turn: str
+    /// `playing`, `check`, `checkmate`, `stalemate` or `draw`.
+    status: str
+    /// The game so far and the moves allowed now, in UCI notation.
+    moves: Vec<str>
+    legal: Vec<str>
+    /// Who sits where. Empty means nobody.
+    white: str
+    black: str
+    /// The plugins that can be invited.
+    opponents: Vec<str>
+}
+
+pub struct Seat {
+    pub name: str
+    pub token: str
+    /// The table started this player, and has to stop it.
+    pub is_plugin: bool
+}
+
+pub struct Table {
+    priv game: chess.Game
+    priv host: str
+    priv version: u64
+    priv seats: [Option<Seat>; 2]
+    priv opponents: Vec<str>
+}
+
+priv fn index(color: chess.Color) -> u64 { if color is .White { 0 } else { 1 } }
+
+pub fn color_named(name: str) -> Option<chess.Color> {
+    if name == "white" { .Some(.White) } else if name == "black" { .Some(.Black) } else { .None }
+}
+
+pub fn Table.new(host: str) -> Table {
+    Table { game: chess.Game.new(), host: host.clone(), version: 1, seats: [.None, .None], opponents: [] }
+}
+
+pub fn Table.name(t: Table, color: chess.Color) -> str {
+    if t.seats[index(color)] is .Some(seat) { seat.name.clone() } else { "" }
+}
+
+pub fn Table.snapshot(t: Table) -> Snapshot {
+    let status = t.game.status()
+    let legal: Vec<str> = []
+    if !status.is_over() {
+        for m in t.game.position.legal() { legal.push(m.uci()) }
+    }
+    Snapshot {
+        version: t.version
+        fen: t.game.position.fen()
+        turn: t.game.position.turn.name()
+        status: status.name()
+        moves: t.game.moves.clone()
+        legal
+        white: t.name(.White)
+        black: t.name(.Black)
+        opponents: t.opponents.clone()
+    }
+}
+
+pub fn Table.is_host(t: Table, token: str) -> bool { token == t.host }
+
+/// Whether `token` belongs to whoever sits at `color`.
+pub fn Table.sits(t: Table, color: chess.Color, token: str) -> bool {
+    t.seats[index(color)] is .Some(seat) && seat.token == token
+}
+
+pub fn Table.play(mut t: Table, uci: str, token: str) fails { IllegalMove, NotAllowed } {
+    let turn = t.game.position.turn
+    let is_free = t.seats[index(turn)].is_none()
+    if !t.sits(turn, token) && !(is_free && t.is_host(token)) { fail NotAllowed {} }
+    t.game.play(uci) catch { chess.IllegalMove {} => fail IllegalMove {} }
+    t.version += 1
+}
+
+pub fn Table.sit(mut t: Table, color: chess.Color, move seat: Seat) fails { SeatTaken } {
+    if t.seats[index(color)].is_some() { fail SeatTaken {} }
+    t.seats[index(color)] = .Some(seat)
+    t.version += 1
+}
+
+/// Seats a plugin, in place of the one that sat there. A person keeps their seat.
+pub fn Table.invite(
+    mut t: Table, color: chess.Color, name: str, token: str,
+) fails { SeatTaken, NoSuchOpponent } {
+    if !t.opponents.contains(name) { fail NoSuchOpponent {} }
+    if t.seats[index(color)] is .Some(seat) {
+        if !seat.is_plugin { fail SeatTaken {} }
+    }
+    t.seats[index(color)] = .None
+    t.sit(color, Seat { name: name.clone(), token: token.clone(), is_plugin: true })?
+}
+
+/// Frees a seat. Its player can, and so can the host.
+pub fn Table.leave(mut t: Table, color: chess.Color, token: str) fails { NotAllowed } {
+    if !t.sits(color, token) && !t.is_host(token) { fail NotAllowed {} }
+    t.seats[index(color)] = .None
+    t.version += 1
+}
+
+pub fn Table.restart(mut t: Table, token: str) fails { NotAllowed } {
+    if !t.is_host(token) && !t.sits(.White, token) && !t.sits(.Black, token) { fail NotAllowed {} }
+    t.game = chess.Game.new()
+    t.version += 1
+}
+
+/// The plugin that should be playing `color`.
+pub fn Table.plugin(t: Table, color: chess.Color) -> Option<Seat> {
+    if t.seats[index(color)] is .Some(seat) && seat.is_plugin { return .Some(seat.clone()) }
+    .None
+}
+
+pub fn Table.offer(mut t: Table, move opponents: Vec<str>) {
+    if t.opponents == opponents { return }
+    t.opponents = opponents
+    t.version += 1
+}

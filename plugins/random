@@ -1,0 +1,11 @@
+#!/bin/sh
+# Plays any legal move. The smallest useful opponent, and a template for your own.
+# Needs curl and jq.
+
+while game=$(curl -sf "$ROYAL_BLOOD_URL/api/game"); do
+    move=$(echo "$game" | jq -r --arg me "$ROYAL_BLOOD_COLOR" 'select(.turn == $me) | .legal[]' | shuf -n 1)
+    if [ -n "$move" ]; then
+        curl -sf -o /dev/null "$ROYAL_BLOOD_URL/api/move" --json "{\"uci\": \"$move\", \"token\": \"$ROYAL_BLOOD_TOKEN\"}"
+    fi
+    sleep 0.5
+done

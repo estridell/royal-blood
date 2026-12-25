@@ -1,0 +1,156 @@
+/// What the board knows, and what a click does to it.
+namespace board
+
+const FRAME: std.time.Duration = std.time.Duration { ns: 16_000_000 }
+/// The page presses this key after it has handed over a new game.
+const NEWS: ui.KeyIn = ui.KeyIn.Hotkey { id: 1 }
+
+/// The parts of the table's answer that get drawn. `table.Snapshot` has the details.
+@derive(std.Json)
+pub struct Game {
+    version: u64
+    fen: str
+    status: str
+    moves: Vec<str>
+    legal: Vec<str>
+    white: str
+    black: str
+    opponents: Vec<str>
+}
+
+@derive(Copy, Eq)
+pub enum Role { Watcher, Host, White, Black }
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Tap(u64)
+    Promote(chess.Kind)
+    /// Seat a plugin, by its place in the list, at the far side of the board.
+    Invite(u64)
+    /// Free the far side.
+    Dismiss
+    /// Take a free seat.
+    Sit
+    Leave
+    Restart
+    Flip
+    News
+    Frame
+}
+
+pub struct State {
+    news: Option<Game> = .None
+    game: Option<Game> = .None
+    position: chess.Position
+    legal: Vec<chess.Move> = []
+    role: Role = .Watcher
+    is_flipped: bool = false
+    selected: Option<u64> = .None
+    /// A pawn move that still needs a piece.
+    promoting: Option<chess.Move> = .None
+    last: Option<chess.Move> = .None
+    /// Frames since the last move.
+    age: u64 = REST
+    /// Requests for the page to send: a path and its JSON, one per line.
+    orders: str = ""
+}
+
+pub fn State.new() -> State { State { position: chess.Position.start() } }
+
+/// The side at the top of the board.
+fn State.far_side(s: State) -> chess.Color { if s.is_flipped { .White } else { .Black } }
+
+fn State.is_target(s: State, square: u64) -> bool {
+    if s.promoting is .Some(m) { return m.to == square }
+    let .Some(from) = s.selected else { return false }
+    for m in s.legal { if m.from == from && m.to == square { return true } }
+    false
+}
+
+/// Whether this player moves for the side whose turn it is.
+fn State.can_move(s: State) -> bool {
+    let .Some(game) = s.game else { return false }
+    let turn = s.position.turn
+    match s.role {
+        .Watcher => false
+        .White => turn == .White
+        .Black => turn == .Black
+        .Host => if turn == .White { game.white.is_empty() } else { game.black.is_empty() }
+    }
+}
+
+/// Takes in a game from the table. Returns whether a move was made since the last one.
+fn State.update(mut s: State, move game: Game) -> bool {
+    let is_move = s.game is .Some(old) && game.moves.len() > old.moves.len()
+    s.position = chess.Position.parse(game.fen) ?? s.position
+    s.legal = []
+    for uci in game.legal {
+        if chess.Move.parse(uci) is .Some(m) { s.legal.push(m) }
+    }
+    s.last = .None
+    for uci in game.moves { s.last = chess.Move.parse(uci) }
+    s.selected = .None
+    s.promoting = .None
+    s.game = .Some(game)
+    is_move
+}
+
+/// Handles a tap on a square. Returns the move it completes, if any.
+fn State.tap(mut s: State, square: u64) -> Option<chess.Move> {
+    s.promoting = .None
+    if !s.can_move() { return .None }
+    if s.selected is .Some(from) {
+        for m in s.legal {
+            if m.from != from || m.to != square { continue }
+            if m.promotion.is_some() {
+                s.promoting = .Some(m)
+                return .None
+            }
+            s.selected = .None
+            return .Some(m)
+        }
+    }
+    let is_movable = false
+    for m in s.legal { if m.from == square { is_movable = true } }
+    s.selected = if is_movable && s.selected != .Some(square) { .Some(square) } else { .None }
+    .None
+}
+
+priv fn State.play(mut s: State, m: chess.Move) { s.orders.push("move {\"uci\":\"${m.uci()}\"}\n") }
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Tap(square) => if s.tap(square) is .Some(m) { s.play(m) }
+        .Promote(kind) => if s.promoting is .Some(m) {
+            s.play(chess.Move { promotion: .Some(kind), ..m })
+            s.promoting = .None
+            s.selected = .None
+        }
+        .Invite(i) => if s.game is .Some(game) && i < game.opponents.len() {
+            let name = std.json.encode(game.opponents[i])
+            s.orders.push("invite {\"color\":\"${s.far_side().name()}\",\"name\":$name}\n")
+        }
+        .Dismiss => s.orders.push("leave {\"color\":\"${s.far_side().name()}\"}\n")
+        .Sit => if s.game is .Some(game) {
+            let color = if game.black.is_empty() { "black" } else { "white" }
+            s.orders.push("sit {\"color\":\"$color\",\"name\":\"guest\"}\n")
+        }
+        .Leave => {
+            let color = if s.role is .White { "white" } else { "black" }
+            s.orders.push("leave {\"color\":\"$color\"}\n")
+        }
+        .Restart => s.orders.push("new {}\n")
+        .Flip => s.is_flipped = !s.is_flipped
+        .News => if std.mem.take(mut s.news) is .Some(game) {
+            if s.update(game.clone()) {
+                s.age = 0
+                cmds.after(FRAME, .Frame)
+            }
+        }
+        .Frame => if s.age < REST {
+            s.age += 1
+            cmds.after(FRAME, .Frame)
+        }
+    }
+    move cmds
+}

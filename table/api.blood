@@ -1,0 +1,97 @@
+/// The table over HTTP. Everything that plays, the window included, goes through here.
+namespace table
+
+pub const PORT: u16 = 1616
+
+@derive(std.Json)
+pub struct Play { uci: str, token: str }
+
+@derive(std.Json)
+pub struct Sit { color: str, name: str }
+
+@derive(std.Json)
+pub struct Invite { color: str, name: str, token: str }
+
+@derive(std.Json)
+pub struct Leave { color: str, token: str }
+
+@derive(std.Json)
+pub struct Restart { token: str }
+
+@derive(std.Json, Eq, Show)
+pub struct Ticket { color: str, token: str }
+
+impl http.Status for SeatTaken { fn status(_e: Self) -> u16 { 409 } }
+impl http.Status for NotAllowed { fn status(_e: Self) -> u16 { 403 } }
+impl http.Status for NoSuchOpponent { fn status(_e: Self) -> u16 { 404 } }
+impl http.Status for IllegalMove { fn status(_e: Self) -> u16 { 422 } }
+
+@derive(http.Api)
+@http.Api(prefix: "/api", description: "A chess table")
+pub service Api {
+    @http.get(path: "/game")
+    fn game() -> Snapshot
+
+    @http.post(path: "/move")
+    @http.body(body)
+    fn play(body: Play) -> Snapshot fails { IllegalMove, NotAllowed }
+
+    @http.post(path: "/sit")
+    @http.body(body)
+    fn sit(body: Sit) -> Ticket fails { SeatTaken, std.NotFound }
+
+    @http.post(path: "/leave")
+    @http.body(body)
+    fn leave(body: Leave) -> Snapshot fails { NotAllowed, std.NotFound }
+
+    @http.post(path: "/invite")
+    @http.body(body)
+    fn invite(body: Invite) -> Snapshot fails { NotAllowed, SeatTaken, NoSuchOpponent, std.NotFound }
+
+    @http.post(path: "/new")
+    @http.body(body)
+    fn restart(body: Restart) -> Snapshot fails { NotAllowed }
+}
+
+priv fn color_or_404(name: str) -> chess.Color fails { std.NotFound } {
+    color_named(name) ?? fail std.NotFound {}
+}
+
+pub fn new_token() -> str needs { std.sys.Random } {
+    std.text.to_hex(std.sys.Random.bytes(16) ?? [])
+}
+
+pub layer Api.Live(shared: view Shared<Mutex<Table>>): Api needs { std.sys.Random } {
+    fn game() -> Snapshot { shared.with_mutex { t => t.snapshot() } }
+
+    fn play(body: Play) -> Snapshot fails { IllegalMove, NotAllowed } {
+        shared.with_mutex({ mut t => t.play(body.uci, body.token)?; t.snapshot() })
+    }
+
+    fn sit(body: Sit) -> Ticket fails { SeatTaken, std.NotFound } {
+        let color = color_or_404(body.color)?
+        let token = new_token()
+        let seat = Seat { name: body.name.clone(), token: token.clone(), is_plugin: false }
+        shared.with_mutex({ mut t => t.sit(color, move seat)? })
+        Ticket { color: color.name(), token }
+    }
+
+    fn leave(body: Leave) -> Snapshot fails { NotAllowed, std.NotFound } {
+        let color = color_or_404(body.color)?
+        shared.with_mutex({ mut t => t.leave(color, body.token)?; t.snapshot() })
+    }
+
+    fn invite(body: Invite) -> Snapshot fails { NotAllowed, SeatTaken, NoSuchOpponent, std.NotFound } {
+        let color = color_or_404(body.color)?
+        let token = new_token()
+        shared.with_mutex({ mut t =>
+            if !t.is_host(body.token) { fail NotAllowed {} }
+            t.invite(color, body.name, token)?
+            t.snapshot()
+        })
+    }
+
+    fn restart(body: Restart) -> Snapshot fails { NotAllowed } {
+        shared.with_mutex({ mut t => t.restart(body.token)?; t.snapshot() })
+    }
+}

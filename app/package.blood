@@ -1,0 +1,9 @@
+/// The `royal-blood` program.
+Package {
+    name: "app"
+    entry: "app.main"
+    deps: [
+        Dep { name: "table", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

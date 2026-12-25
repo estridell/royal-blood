@@ -1,0 +1,197 @@
+/// The pieces, printed as a staggered halftone screen of square ink dots.
+///
+/// The look, the light and the screen follow the drum machine on https://blood-lang.org
+/// (`site/Beat.blood` in the Blood repository, MIT; see `LICENSE-blood.txt`).
+namespace board
+
+/// Frames until a move's ripple has settled.
+const REST: u64 = 40
+
+const PITCH: f32 = 1.5
+const COLS: u64 = 32
+/// A canvas draws at most 256 strokes, so a piece is printed in strips of 7 by 32.
+const STRIP_ROWS: u64 = 7
+const STRIPS: u64 = 5
+const STRIP_H: f32 = 10.5
+const PIECE_H: f32 = 52.5
+/// Points from the middle of a piece to its top or bottom.
+const SCALE: f32 = 26.0
+
+@derive(Copy)
+struct Ink { deep: ui.Color, body: ui.Color, high: ui.Color, glow: ui.Color, shine: ui.Color }
+
+/// A turned piece is a list of heights and the radius at each, from the top down.
+/// Heights and radii run from -1 to 1, with y pointing down.
+const PAWN: [(f32, f32); 9] = [
+    (-0.10, 0.16), (-0.04, 0.33), (0.05, 0.33), (0.10, 0.16), (0.46, 0.24)
+    (0.62, 0.42), (0.71, 0.46), (0.75, 0.55), (0.92, 0.57)
+]
+const ROOK: [(f32, f32); 8] = [
+    (-0.64, 0.45), (-0.30, 0.45), (-0.23, 0.31), (0.42, 0.36)
+    (0.60, 0.50), (0.71, 0.52), (0.75, 0.63), (0.94, 0.65)
+]
+const KNIGHT: [(f32, f32); 5] = [(0.48, 0.38), (0.60, 0.49), (0.71, 0.51), (0.75, 0.62), (0.94, 0.64)]
+const BISHOP: [(f32, f32); 13] = [
+    (-0.80, 0.05), (-0.64, 0.20), (-0.42, 0.30), (-0.24, 0.28), (-0.12, 0.17), (-0.07, 0.33), (0.01, 0.33)
+    (0.06, 0.16), (0.46, 0.24), (0.61, 0.46), (0.71, 0.48), (0.75, 0.59), (0.94, 0.61)
+]
+const QUEEN: [(f32, f32); 11] = [
+    (-0.74, 0.52), (-0.36, 0.38), (-0.22, 0.24), (-0.17, 0.37), (-0.08, 0.37)
+    (-0.03, 0.19), (0.44, 0.26), (0.61, 0.49), (0.71, 0.51), (0.75, 0.63), (0.94, 0.65)
+]
+const KING: [(f32, f32); 12] = [
+    (-0.62, 0.10), (-0.57, 0.32), (-0.46, 0.41), (-0.22, 0.24), (-0.17, 0.38), (-0.08, 0.38)
+    (-0.03, 0.20), (0.44, 0.27), (0.61, 0.50), (0.71, 0.52), (0.75, 0.64), (0.94, 0.66)
+]
+
+/// Where the surface at a dot faces, and how far it stands out. `z` is 0 off the piece.
+@derive(Copy)
+struct Facet { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, height: f32 = 0.0 }
+
+priv fn unit(x: f32) -> f32 { ui.clamp01(x) }
+
+priv fn Facet.or(a: Facet, b: Facet) -> Facet { if b.height > a.height { b } else { a } }
+
+priv fn turned(profile: [(f32, f32)], x: f32, y: f32) -> Facet {
+    for i in 1..profile.len() {
+        let (y0, r0) = profile[i - 1]
+        let (y1, r1) = profile[i]
+        if y < y0 || y >= y1 { continue }
+        let r = r0 + (r1 - r0) * (y - y0) / (y1 - y0)
+        let across = x / r
+        if across * across >= 0.97 { return Facet {} }
+        let slope = (r1 - r0) / (y1 - y0)
+        let long = 1.0 / std.f32.sqrt(1.0 + slope * slope)
+        let out = std.f32.sqrt(1.0 - across * across)
+        return Facet { x: across * long, y: -slope * long, z: out * long, height: out * r }
+    }
+    Facet {}
+}
+
+/// A limb from one ball to another.
+priv fn limb(x: f32, y: f32, a: (f32, f32, f32), b: (f32, f32, f32)) -> Facet {
+    let (ax, ay, ar) = a
+    let (bx, by, br) = b
+    let dx = bx - ax
+    let dy = by - ay
+    let length2 = dx * dx + dy * dy
+    let t = if length2 > 0.0 { unit(((x - ax) * dx + (y - ay) * dy) / length2) } else { 0.0 }
+    let r = ar + (br - ar) * t
+    let nx = (x - ax - dx * t) / r
+    let ny = (y - ay - dy * t) / r
+    let d2 = nx * nx + ny * ny
+    if d2 >= 0.97 { return Facet {} }
+    let nz = std.f32.sqrt(1.0 - d2)
+    Facet { x: nx, y: ny, z: nz, height: nz * r }
+}
+
+priv fn ball(x: f32, y: f32, cx: f32, cy: f32, r: f32) -> Facet { limb(x, y, (cx, cy, r), (cx, cy, r)) }
+
+priv fn facet(kind: chess.Kind, x: f32, y: f32) -> Facet {
+    let side = std.f32.abs(x)
+    match kind {
+        .Pawn => turned(PAWN, x, y).or(ball(x, y, 0.0, -0.34, 0.29))
+        .Rook => {
+            let is_gap = y < -0.46 && side > 0.12 && side < 0.24
+            if is_gap { Facet {} } else { turned(ROOK, x, y) }
+        }
+        .Knight => {
+            let eye = ball(x, y, -0.08, -0.46, 0.055)
+            if eye.z > 0.0 { return Facet {} }
+            turned(KNIGHT, x, y)
+                .or(limb(x, y, (0.06, 0.48, 0.36), (0.22, 0.02, 0.34)))
+                .or(limb(x, y, (0.22, 0.02, 0.34), (0.10, -0.42, 0.29)))
+                .or(limb(x, y, (0.02, -0.42, 0.26), (-0.32, -0.14, 0.20)))
+                .or(limb(x, y, (0.12, -0.64, 0.13), (0.06, -0.90, 0.05)))
+        }
+        .Bishop => {
+            let is_slit = y > -0.68 && y < -0.36 && std.f32.abs(x - 0.10 + (y + 0.52) * 0.7) < 0.045
+            if is_slit { return Facet {} }
+            turned(BISHOP, x, y).or(ball(x, y, 0.0, -0.86, 0.09))
+        }
+        .Queen => {
+            // Four valleys between five points.
+            let wave = std.f32.abs(std.f32.sin(x * 13.7))
+            let crown = if y < -0.74 + 0.20 * wave { Facet {} } else { turned(QUEEN, x, y) }
+            crown
+                .or(ball(x, y, 0.0, -0.82, 0.10))
+                .or(ball(x, y, -0.23, -0.80, 0.09)).or(ball(x, y, 0.23, -0.80, 0.09))
+                .or(ball(x, y, -0.46, -0.76, 0.09)).or(ball(x, y, 0.46, -0.76, 0.09))
+        }
+        .King => {
+            turned(KING, x, y)
+                .or(limb(x, y, (0.0, -0.92, 0.065), (0.0, -0.62, 0.065)))
+                .or(limb(x, y, (-0.13, -0.80, 0.065), (0.13, -0.80, 0.065)))
+        }
+    }
+}
+
+/// How bright a facet is, and how much of that is a wet highlight.
+priv fn shade(f: Facet) -> (f32, f32) {
+    if f.z <= 0.0 { return (0.0, 0.0) }
+    let light = unit((-0.56 * f.x - 0.58 * f.y + 0.59 * f.z + 0.12) / 1.12)
+    let diffuse = 0.14 + 0.86 * light * (0.30 + 0.70 * light)
+    let glint = unit(-0.314 * f.x - 0.325 * f.y + 0.892 * f.z)
+    let g4 = glint * glint * glint * glint
+    let spec = g4 * g4 * g4 * g4 * g4 * g4 * g4
+    let edge = 1.0 - f.z
+    let rim = edge * edge * unit(0.58 * f.x + 0.54 * f.y + 0.22 * f.z) * 0.26
+    (unit(diffuse * 0.92 + rim + spec * 0.45), spec)
+}
+
+/// Fine jitter in 0..1 that hides the bands between two inks.
+priv fn grain(row: u64, col: u64) -> f32 { ((row * 37 + col * 17 + (row & 1) * 5) % 13).to_f32() / 13.0 }
+
+/// What stands on a square, and how long ago it landed there.
+@derive(Copy)
+struct Print { piece: Option<chess.Piece>, is_target: bool, is_near: bool, age: u64 }
+
+priv fn ringing(age: u64) -> f32 { if age >= REST { 0.0 } else { std.f32.exp(-age.to_f32() / 6.5) } }
+
+/// A piece springs up past its size as it lands, then settles.
+priv fn popped(age: u64) -> f32 {
+    if age >= REST { return 1.0 }
+    let t = age.to_f32()
+    1.0 - 0.45 * std.f32.exp(-t / 4.2) * std.f32.cos(t * 0.44)
+}
+
+/// Tells apart any two prints that look different.
+priv fn print_rev(p: Print) -> u64 {
+    let piece = if p.piece is .Some(it) { it.kind.rank() * 2 + (if it.color is .White { 1 } else { 2 }) } else { 0u64 }
+    1 | (if p.is_target { 2u64 } else { 0 }) | (if p.is_near { 4u64 } else { 0 }) | (p.age << 3) | (piece << 12)
+}
+
+priv fn print_strip(mut c: ui.canvas.Ctx, p: Print, ink: Ink, ghost: ui.Color, strip: u64, width: f32) {
+    let hit = ringing(p.age)
+    let size = SCALE * popped(p.age)
+    let ring = 17.0 + 9.0 * (1.0 - hit)
+    for r in 0..STRIP_ROWS {
+        let row = strip * STRIP_ROWS + r
+        let line = 0.75 + r.to_f32() * PITCH
+        let dy = strip.to_f32() * STRIP_H + line - PIECE_H * 0.5
+        let shift = if row % 2 == 0 { 0.0 } else { PITCH * 0.5 }
+        for col in 0..COLS {
+            let dx = (col.to_f32() - 15.75) * PITCH + shift
+            let (tone, spec) = if p.piece is .Some(it) { shade(facet(it.kind, dx / size, dy / size)) } else { (0.0f32, 0.0f32) }
+            let from_middle = std.f32.sqrt(dx * dx + dy * dy)
+            let far = from_middle - ring
+            let wave = if hit > 0.02 { hit * unit(1.0 - far * far / 2.3) * 0.5 } else { 0.0 }
+            // A move you can make shows as a faint dot, or a ring around what you'd take.
+            let mark = if !p.is_target { 0.0 }
+                else if p.piece.is_some() { if std.f32.abs(from_middle - 24.0) < 1.6 { 0.6 } else { 0.0 } }
+                else if from_middle < (if p.is_near { 7.5 } else { 5.0 }) { 0.4 } else { 0.0 }
+            let amount = std.num.max(tone, std.num.max(wave, mark))
+            if amount <= 0.04 { continue }
+            let jitter = (grain(row, col) - 0.5) * 0.09
+            let color = if tone > 0.0 && tone >= wave {
+                let glint = spec * (1.0 + hit) + jitter * 0.45
+                let lit = tone + 0.12 * hit + jitter
+                if glint > 0.62 { ink.shine } else if glint > 0.30 { ink.glow }
+                else if lit > 0.66 { ink.high } else if lit < 0.24 { ink.deep } else { ink.body }
+            } else if wave > mark { ink.body } else { ghost }
+            let half = PITCH * (if spec > 0.65 { 0.49 } else { 0.46 }) * std.f32.sqrt(amount)
+            let x = width * 0.5 + dx
+            c.line(ui.canvas.Pt.new(x - half, line), ui.canvas.Pt.new(x + half, line), ui.canvas.StrokeStyle { width: half * 2.0, ink: color })
+        }
+    }
+}

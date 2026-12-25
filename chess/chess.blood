@@ -1,0 +1,252 @@
+/// Positions, legal moves, FEN and UCI notation.
+///
+/// Squares count from 0 (a1) to 63 (h8), rank by rank.
+namespace chess
+
+const LETTERS: str = "pnbrqk"
+const KINDS: [Kind; 6] = [.Pawn, .Knight, .Bishop, .Rook, .Queen, .King]
+const PROMOTIONS: [Kind; 4] = [.Queen, .Rook, .Bishop, .Knight]
+
+const BACK_RANK: [Kind; 8] = [.Rook, .Knight, .Bishop, .Queen, .King, .Bishop, .Knight, .Rook]
+
+const DIAGONAL: [(i64, i64); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
+const STRAIGHT: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+const JUMPS: [(i64, i64); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
+
+pub struct IllegalMove {}
+
+pub struct BadFen {}
+
+@derive(Copy, Eq, Show)
+pub enum Color { White, Black }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Pawn, Knight, Bishop, Rook, Queen, King }
+
+@derive(Copy, Eq, Show)
+pub struct Piece { pub color: Color, pub kind: Kind }
+
+@derive(Copy, Eq, Show)
+pub struct Move { pub from: u64, pub to: u64, pub promotion: Option<Kind> = .None }
+
+@derive(Copy)
+pub struct Position {
+    pub board: [Option<Piece>; 64]
+    pub turn: Color
+    /// White king side, white queen side, black king side, black queen side.
+    pub castling: [bool; 4]
+    /// The square a pawn just skipped.
+    pub en_passant: Option<u64>
+    /// Half-moves since the last capture or pawn move.
+    pub quiet: u64
+    pub number: u64
+}
+
+pub fn Color.other(c: Color) -> Color { if c is .White { .Black } else { .White } }
+
+pub fn Color.name(c: Color) -> str { if c is .White { "white" } else { "black" } }
+
+/// 0 for a pawn, up to 5 for a king.
+pub fn Kind.rank(k: Kind) -> u64 {
+    match k { .Pawn => 0, .Knight => 1, .Bishop => 2, .Rook => 3, .Queen => 4, .King => 5 }
+}
+
+priv fn Color.home(c: Color) -> u64 { if c is .White { 0 } else { 56 } }
+
+pub fn Position.start() -> Position {
+    let board: [Option<Piece>; 64] = [.None; 64]
+    for file in 0..8u64 {
+        board[file] = .Some(Piece { color: .White, kind: BACK_RANK[file] })
+        board[file + 8] = .Some(Piece { color: .White, kind: .Pawn })
+        board[file + 48] = .Some(Piece { color: .Black, kind: .Pawn })
+        board[file + 56] = .Some(Piece { color: .Black, kind: BACK_RANK[file] })
+    }
+    Position { board, turn: .White, castling: [true; 4], en_passant: .None, quiet: 0, number: 1 }
+}
+
+/// The square `files` and `ranks` away, unless that is off the board.
+priv fn step(square: u64, files: i64, ranks: i64) -> Option<u64> {
+    let file = (square % 8).to_i64() + files
+    let rank = (square / 8).to_i64() + ranks
+    if file < 0 || file > 7 || rank < 0 || rank > 7 { return .None }
+    .Some((rank * 8 + file).to_u64())
+}
+
+priv fn Position.holds(p: Position, square: u64, color: Color, kind: Kind) -> bool {
+    p.board[square] is .Some(it) && it.color == color && it.kind == kind
+}
+
+priv fn Position.reached(p: Position, square: u64, by: Color, ways: [(i64, i64)], kind: Kind) -> bool {
+    for (files, ranks) in ways {
+        if step(square, files, ranks) is .Some(at) && p.holds(at, by, kind) { return true }
+    }
+    false
+}
+
+/// Whether a slider of `kind`, or a queen, sees `square` along `ways`.
+priv fn Position.seen(p: Position, square: u64, by: Color, ways: [(i64, i64)], kind: Kind) -> bool {
+    for (files, ranks) in ways {
+        let at = square
+        while step(at, files, ranks) is .Some(next) {
+            at = next
+            if p.board[at] is .Some(it) {
+                if it.color == by && (it.kind == kind || it.kind is .Queen) { return true }
+                break
+            }
+        }
+    }
+    false
+}
+
+pub fn Position.attacked(p: Position, square: u64, by: Color) -> bool {
+    let back: i64 = if by is .White { -1 } else { 1 }
+    p.reached(square, by, [(-1, back), (1, back)], .Pawn)
+        || p.reached(square, by, JUMPS, .Knight)
+        || p.reached(square, by, DIAGONAL, .King)
+        || p.reached(square, by, STRAIGHT, .King)
+        || p.seen(square, by, DIAGONAL, .Bishop)
+        || p.seen(square, by, STRAIGHT, .Rook)
+}
+
+pub fn Position.king(p: Position, color: Color) -> Option<u64> {
+    for square in 0..64u64 {
+        if p.holds(square, color, .King) { return .Some(square) }
+    }
+    .None
+}
+
+pub fn Position.in_check(p: Position, color: Color) -> bool {
+    p.king(color) is .Some(square) && p.attacked(square, color.other())
+}
+
+/// Plays a move without asking whether it is legal.
+pub fn Position.after(p: Position, m: Move) -> Position {
+    let next = p
+    let .Some(piece) = p.board[m.from] else { return next }
+    let is_pawn = piece.kind is .Pawn
+    next.quiet = if is_pawn || p.board[m.to].is_some() { 0 } else { p.quiet + 1 }
+    next.en_passant = .None
+    next.board[m.from] = .None
+    next.board[m.to] = .Some(Piece { kind: m.promotion ?? piece.kind, ..piece })
+    if is_pawn {
+        // The pawn taken in passing stands beside the start, not on the target.
+        if p.en_passant == .Some(m.to) { next.board[m.from / 8 * 8 + m.to % 8] = .None }
+        if m.from + 16 == m.to || m.to + 16 == m.from { next.en_passant = .Some((m.from + m.to) / 2) }
+    }
+    if piece.kind is .King {
+        if m.from + 2 == m.to {
+            next.board[m.to + 1] = .None
+            next.board[m.to - 1] = .Some(Piece { kind: .Rook, ..piece })
+        } else if m.to + 2 == m.from {
+            next.board[m.to - 2] = .None
+            next.board[m.to + 1] = .Some(Piece { kind: .Rook, ..piece })
+        }
+    }
+    // A king or rook that leaves its corner, or a rook taken there, ends that right.
+    for (square, first, last) in [(4u64, 0u64, 1u64), (7, 0, 0), (0, 1, 1), (60, 2, 3), (63, 2, 2), (56, 3, 3)] {
+        if m.from == square || m.to == square {
+            for i in first..=last { next.castling[i] = false }
+        }
+    }
+    if p.turn is .Black { next.number += 1 }
+    next.turn = p.turn.other()
+    next
+}
+
+/// Adds a move if it does not leave its own king in check.
+priv fn Position.offer(p: Position, m: Move, mut found: Vec<Move>) {
+    if !p.after(m).in_check(p.turn) { found.push(m) }
+}
+
+priv fn Position.offer_pawn(p: Position, from: u64, to: u64, mut found: Vec<Move>) {
+    if to >= 8 && to < 56 {
+        p.offer(Move { from, to }, mut found)
+    } else {
+        for kind in PROMOTIONS { p.offer(Move { from, to, promotion: .Some(kind) }, mut found) }
+    }
+}
+
+priv fn Position.pawn_moves(p: Position, from: u64, mut found: Vec<Move>) {
+    let (ahead, start): (i64, u64) = if p.turn is .White { (1, 1) } else { (-1, 6) }
+    if step(from, 0, ahead) is .Some(one) && p.board[one].is_none() {
+        p.offer_pawn(from, one, mut found)
+        if from / 8 == start && step(one, 0, ahead) is .Some(two) && p.board[two].is_none() {
+            p.offer(Move { from, to: two }, mut found)
+        }
+    }
+    for side in [-1i64, 1] {
+        if step(from, side, ahead) is .Some(to) {
+            let takes = p.board[to] is .Some(it) && it.color != p.turn
+            if takes || p.en_passant == .Some(to) { p.offer_pawn(from, to, mut found) }
+        }
+    }
+}
+
+priv fn Position.walk(p: Position, from: u64, ways: [(i64, i64)], far: bool, mut found: Vec<Move>) {
+    for (files, ranks) in ways {
+        let at = from
+        while step(at, files, ranks) is .Some(to) {
+            at = to
+            if p.board[to] is .Some(it) {
+                if it.color != p.turn { p.offer(Move { from, to }, mut found) }
+                break
+            }
+            p.offer(Move { from, to }, mut found)
+            if !far { break }
+        }
+    }
+}
+
+priv fn Position.castles(p: Position, mut found: Vec<Move>) {
+    let home = p.turn.home()
+    let rights: u64 = if p.turn is .White { 0 } else { 2 }
+    let enemy = p.turn.other()
+    if p.attacked(home + 4, enemy) { return }
+    if p.castling[rights] && p.board[home + 5].is_none() && p.board[home + 6].is_none()
+        && !p.attacked(home + 5, enemy) {
+        p.offer(Move { from: home + 4, to: home + 6 }, mut found)
+    }
+    if p.castling[rights + 1] && p.board[home + 1].is_none() && p.board[home + 2].is_none()
+        && p.board[home + 3].is_none() && !p.attacked(home + 3, enemy) {
+        p.offer(Move { from: home + 4, to: home + 2 }, mut found)
+    }
+}
+
+pub fn Position.legal(p: Position) -> Vec<Move> {
+    let found: Vec<Move> = []
+    for from in 0..64u64 {
+        if p.board[from] is .Some(it) && it.color == p.turn {
+            match it.kind {
+                .Pawn => p.pawn_moves(from, mut found)
+                .Knight => p.walk(from, JUMPS, false, mut found)
+                .Bishop => p.walk(from, DIAGONAL, true, mut found)
+                .Rook => p.walk(from, STRAIGHT, true, mut found)
+                .Queen => {
+                    p.walk(from, DIAGONAL, true, mut found)
+                    p.walk(from, STRAIGHT, true, mut found)
+                }
+                .King => {
+                    p.walk(from, DIAGONAL, false, mut found)
+                    p.walk(from, STRAIGHT, false, mut found)
+                    p.castles(mut found)
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Neither side has enough left to mate: at most one knight or bishop.
+priv fn is_bare(p: Position) -> bool {
+    let minor: u64 = 0
+    for square in 0..64u64 {
+        if p.board[square] is .Some(it) {
+            match it.kind {
+                .King => {}
+                .Knight | .Bishop => minor += 1
+                _ => return false
+            }
+        }
+    }
+    minor <= 1
+}
