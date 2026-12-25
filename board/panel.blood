@@ -1,0 +1,209 @@
+/// Draws the panel: the menu before the game, then the list of moves.
+namespace board
+
+const PANEL_W: f32 = 264.0
+const PANEL_H: f32 = 572.0
+const PAD: f32 = 20.0
+/// The width of the contents, and of each part if there are two, three or five parts in a row.
+const FULL: f32 = 224.0
+const HALF: f32 = 108.0
+const THIRD: f32 = 69.0
+const FIFTH: f32 = 38.4
+const BUTTON_H: f32 = 32.0
+const READY_H: f32 = 48.0
+const LINE_H: f32 = 24.0
+/// The number of lines in the list of moves.
+const LINES: u64 = 16
+const CHOICES: [chess.Kind; 4] = [.Queen, .Rook, .Bishop, .Knight]
+
+@derive(Copy, Eq)
+enum Tone { Plain, Chosen, Off }
+
+/// A button with a frame. A chosen button is red. A button that is off is gray.
+priv fn button(
+    mut v: ui.View<Msg>, key: str, words: str, size: (f32, f32), p: Look, msg: Msg,
+    ink: ui.Color, tone: Tone = .Plain,
+) {
+    let is_chosen = tone == .Chosen
+    let (width, height) = size
+    v.stack(key, ui.Box { w: .Fixed(width), h: .Fixed(height) }) { mut v =>
+        let frame = v.style(ui.Style {
+            radius: 3.0, bg: .Some(if is_chosen { p.picked } else { p.control })
+            hover_bg: .Some(match tone { .Plain => p.hover, .Chosen => p.picked, .Off => p.control })
+            border_w: 1.0, border: .Some(if is_chosen { p.red } else { p.line }), color: .Some(ui.Color.clear())
+        })
+        v.button_box("b", words, .Fill, .Fill, frame, msg)
+        match tone {
+            .Plain => ()
+            .Chosen => v.describe(ui.SELECTABLE | ui.SELECTED, "")
+            .Off => v.describe(ui.DISABLED, "")
+        }
+        v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            text(mut v, "t", words, ink)
+        }
+    }
+}
+
+priv fn tone(is_chosen: bool) -> Tone { if is_chosen { .Chosen } else { .Plain } }
+
+/// In the rules, the red pieces are Black. On the screen, use the word "red".
+priv fn army(name: str) -> str { if name == "white" { "white" } else { "red" } }
+
+priv fn headline(s: State) -> str {
+    let .Some(game) = s.game else { return "connecting" }
+    let turn = army(s.current().turn.name())
+    match game.status {
+        "waiting" => if s.role is .Watcher { "the game did not start" }
+            else if s.is_alone(game) { "select an opponent" }
+            else if s.must_confirm(game) { "new game" } else { "wait for the other player" }
+        "checkmate" => "checkmate, ${army(game.winner)} wins"
+        "timeout" => "time is up, ${army(game.winner)} wins"
+        "resigned" => "${army(if game.winner == "white" { "black" } else { "white" })} resigned, ${army(game.winner)} wins"
+        "stalemate" => "stalemate"
+        "draw" => "draw"
+        "check" => "$turn is in check"
+        _ => "$turn to move"
+    }
+}
+
+priv fn row(mut v: ui.View<Msg>, key: str, face: (mut ui.View<Msg>) -> ()) {
+    v.row(key, ui.Box { h: .Fixed(BUTTON_H), align: .Center, gap: 8.0 }, face)
+}
+
+/// The available opponents: a friend, an agent, or one of the plugins. If a person has the seat, only the
+/// host can release it.
+priv fn rivals(mut v: ui.View<Msg>, game: Game, p: Look) {
+    let rival = game.rival()
+    text(mut v, "opponent", "opponent", p.dim)
+    if rival != "" && !game.opponents.contains(rival) {
+        text(mut v, "rival", "${rival[0..std.text.floor_char_boundary(rival, std.num.min(rival.len(), 30))]}", p.text)
+        button(mut v, "remove", "remove", (FULL, BUTTON_H), p, .Dismiss, p.text)
+        return
+    }
+    button(mut v, "friend", "friend or agent", (FULL, BUTTON_H), p, .Dismiss, p.text, tone(rival == ""))
+    for i in 0..game.opponents.len() {
+        let name = game.opponents[i]
+        button(mut v, "plugin $name", name, (FULL, BUTTON_H), p, .Invite(i), p.text, tone(name == rival))
+    }
+}
+
+priv fn clocks(mut v: ui.View<Msg>, game: Game, p: Look) {
+    let now = if game.clock is .Some(clock) { (clock.seconds, clock.increment) } else { CLOCKS[0] }
+    text(mut v, "clock", "clock", p.dim)
+    for line in 0..2u64 {
+        row(mut v, "clocks $line") { mut v =>
+            for i in line * 3..line * 3 + 3 {
+                let (seconds, increment) = CLOCKS[i]
+                let words = if seconds == 0 { "none" } else { "${seconds / 60}+$increment" }
+                button(mut v, words, words, (THIRD, BUTTON_H), p, .Clock(i), p.text, tone(CLOCKS[i] == now))
+            }
+        }
+    }
+}
+
+/// The opponent gets the other side.
+priv fn sides(mut v: ui.View<Msg>, game: Game, p: Look) {
+    text(mut v, "side", "you play", p.dim)
+    row(mut v, "sides") { mut v =>
+        for color in [chess.Color.White, chess.Color.Black] {
+            let is_mine = color != game.rival_side()
+            button(mut v, color.name(), army(color.name()), (HALF, BUTTON_H), p, .Side(color), p.text, tone(is_mine))
+        }
+    }
+}
+
+/// One move in the list. A click shows the position after this move.
+priv fn cell(mut v: ui.View<Msg>, s: State, ply: u64, p: Look) {
+    if ply >= s.sans.len() { return }
+    let is_shown = s.at == ply + 1
+    v.stack(if ply % 2 == 0 { "white" } else { "red" }, ui.Box { w: .Fixed(88.0), h: .Fixed(LINE_H) }) { mut v =>
+        let style = ui.Style {
+            radius: 3.0, bg: .Some(if is_shown { p.moved } else { ui.Color.clear() })
+            hover_bg: .Some(if is_shown { p.moved } else { p.hover }), color: .Some(ui.Color.clear())
+        }
+        v.button_box("b", "${ply / 2 + 1} ${s.sans[ply]}", .Fill, .Fill, v.style(style), .Show(ply + 1))
+        v.row("face", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 8.0 } }) { mut v =>
+            v.decorative()
+            text(mut v, "t", s.sans[ply], if ply % 2 == 0 { p.text } else { p.red })
+        }
+    }
+}
+
+/// The list always contains the move on the screen.
+priv fn moves(mut v: ui.View<Msg>, s: State, p: Look) {
+    let count = (s.sans.len() + 1) / 2
+    let shown = (s.at + 1) / 2
+    let first = std.num.min(std.u64.saturating_sub(shown, LINES / 2 + 1), std.u64.saturating_sub(count, LINES))
+    v.col("moves", ui.Box { h: .Fixed(LINE_H * LINES.to_f32()) }) { mut v =>
+        for line in first..std.num.min(first + LINES, count) {
+            v.row_ix(line, ui.Box { h: .Fixed(LINE_H), align: .Center, gap: 8.0 }) { mut v =>
+                v.row("number", ui.Box { w: .Fixed(32.0), h: .Fixed(14.0) }) { mut v => text(mut v, "t", "${line + 1}.", p.faint) }
+                cell(mut v, s, line * 2, p)
+                cell(mut v, s, line * 2 + 1, p)
+            }
+        }
+    }
+    row(mut v, "steps") { mut v =>
+        let end = s.sans.len()
+        let back = if s.at > 0 { p.text } else { p.faint }
+        let forward = if s.at < end { p.text } else { p.faint }
+        button(mut v, "first", "|<", (FIFTH, BUTTON_H), p, .First, back)
+        button(mut v, "back", "<", (FIFTH, BUTTON_H), p, .Back, back)
+        button(mut v, "forward", ">", (FIFTH, BUTTON_H), p, .Forward, forward)
+        button(mut v, "live", ">|", (FIFTH, BUTTON_H), p, .Live, forward)
+        button(mut v, "flip", "flip", (FIFTH, BUTTON_H), p, .Flip, p.text)
+    }
+}
+
+/// The buttons at the bottom of the panel.
+priv fn actions(mut v: ui.View<Msg>, s: State, game: Game, p: Look) {
+    if s.is_resigning {
+        row(mut v, "confirm") { mut v =>
+            button(mut v, "yes", "resign", (HALF, BUTTON_H), p, .Resign, p.red)
+            button(mut v, "no", "continue", (HALF, BUTTON_H), p, .Continue, p.text)
+        }
+        return
+    }
+    if game.status == "waiting" {
+        if s.role is .Watcher {
+            if game.rival() == "" { button(mut v, "join", "join", (FULL, READY_H), p, .Sit, p.text, .Chosen) }
+            return
+        }
+        if s.role != .Host { button(mut v, "leave", "leave", (FULL, BUTTON_H), p, .Leave, p.text) }
+        let is_on = s.must_confirm(game)
+        button(mut v, "ready", "ready", (FULL, READY_H), p, .Ready,
+            if is_on { p.text } else { p.faint }, if is_on { .Chosen } else { .Off })
+        return
+    }
+    if s.role is .Watcher { return }
+    if s.can_resign() { button(mut v, "resign", "resign", (FULL, BUTTON_H), p, .AskResign, p.text) }
+    else if game.moves.is_empty() { button(mut v, "menu", "cancel", (FULL, BUTTON_H), p, .Restart, p.text) }
+    else { button(mut v, "new", "new game", (FULL, READY_H), p, .Restart, p.text, .Chosen) }
+}
+
+fn panel(mut v: ui.View<Msg>, s: State, p: Look) {
+    let size = ui.Box {
+        w: .Fixed(if s.is_tall { BOARD_W } else { PANEL_W }), h: .Fixed(PANEL_H), gap: 10.0
+        pad: ui.Insets { left: PAD, right: PAD, top: PAD, bottom: PAD }, style: v.style(ui.Style { bg: .Some(p.bar) })
+    }
+    v.col("panel", size) { mut v =>
+        let words = if s.promoting.is_some() { "promote to" } else if s.is_resigning { "do you want to resign?" }
+            else { headline(s) }
+        text(mut v, "headline", words, p.text)
+        rule(mut v, "top", p.line)
+        let .Some(game) = s.game else { return }
+        if s.promoting.is_some() {
+            for kind in CHOICES { button(mut v, kind.name(), kind.name(), (FULL, BUTTON_H), p, .Promote(kind), p.text) }
+            return
+        }
+        if game.status != "waiting" { moves(mut v, s, p) }
+        else if s.role is .Host {
+            rivals(mut v, game, p)
+            clocks(mut v, game, p)
+            sides(mut v, game, p)
+        }
+        v.space()
+        actions(mut v, s, game, p)
+    }
+}

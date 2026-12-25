@@ -13,8 +13,10 @@ const DIAGONAL: [(i64, i64); 4] = [(1, 1), (1, -1), (-1, 1), (-1, -1)]
 const STRAIGHT: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
 const JUMPS: [(i64, i64); 8] = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)]
 
+@derive(Copy)
 pub struct IllegalMove {}
 
+@derive(Copy)
 pub struct BadFen {}
 
 @derive(Copy, Eq, Show)
@@ -29,7 +31,6 @@ pub struct Piece { pub color: Color, pub kind: Kind }
 @derive(Copy, Eq, Show)
 pub struct Move { pub from: u64, pub to: u64, pub promotion: Option<Kind> = .None }
 
-@derive(Copy)
 pub struct Position {
     pub board: [Option<Piece>; 64]
     pub turn: Color

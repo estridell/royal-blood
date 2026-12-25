@@ -5,7 +5,12 @@ import { decodeHalf, drawQuads2d, labels } from './ui/render.js'
 import { openWindow } from './ui/window.js'
 import { hear } from './sound.js'
 
-const WIDTH = 528, HEIGHT = 616, NEWS = 1, POLL_MS = 250
+// The panel is at the right side of the board. If the window is narrow, the panel is below it.
+const isTall = innerWidth < innerHeight
+const [WIDTH, HEIGHT] = isTall ? [528, 1144] : [792, 572]
+const NEWS = 1, POLL_MS = 250
+// The keys of the board for the arrow keys. Refer to `STEPS` in state.blood.
+const STEPS = { ArrowLeft: 2, ArrowRight: 3, ArrowUp: 4, ArrowDown: 5 }
 const ROLES = { watcher: 0, host: 1, white: 2, black: 3 }
 const WATCHER = { role: 'watcher', token: '' }
 
@@ -22,6 +27,9 @@ if (hostToken) {
   take({ role: 'host', token: hostToken })
   history.replaceState(null, '', location.pathname)
 }
+
+document.documentElement.style.setProperty('--w', WIDTH)
+document.documentElement.style.setProperty('--h', HEIGHT)
 
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
 const wasm = await (await fetch('board.wasm')).arrayBuffer()
@@ -92,6 +100,15 @@ canvas.parentElement.addEventListener('pointermove', e => {
 })
 canvas.parentElement.addEventListener('pointerleave', () => step(EV.move, 0, -16, -16))
 
+// After a click with a pointer, remove the focus. If not, an arrow key shows a frame on the square.
+access.addEventListener('click', e => { if (e.detail) e.target.blur() })
+
+addEventListener('keydown', e => {
+  if (!STEPS[e.key] || e.ctrlKey || e.metaKey || e.altKey) return
+  e.preventDefault()
+  step(EV.hotkey, 0, STEPS[e.key])
+})
+
 // --- communicate with the table ---
 
 // Gets `size` bytes in the memory of the module.
@@ -140,17 +157,18 @@ function say(words, isBad) {
 function explain(game) {
   const { notice, address, white, black } = game
   if (notice) return say(notice, true)
-  if (seat.role === 'watcher' && !(white && black)) return say('Click "join" to play.', false)
+  if (seat.role === 'watcher' && !white && !black) return say('Click "join" to play.', false)
   if (seat.role !== 'host' || white || black) return say('', false)
-  say(address
-    ? `You play the two sides. To play with a friend, send this link: ${address}`
-    : 'You play the two sides. To play with a friend, start this command: build/royal-blood --public', false)
+  const invite = address ? `send this link: ${address}` : 'start this command: build/royal-blood --public'
+  say(`Tell your agent to join, or select a plugin. To play with a friend, ${invite}`, false)
 }
 
-// The host can remove a player from a seat.
+// The host can remove the opponent, or change sides.
 function checkSeat(game) {
-  if (game[seat.role] !== '') return
-  take(WATCHER)
+  if (seat.role !== 'white' && seat.role !== 'black') return
+  const side = game.host === 'white' ? 'black' : 'white'
+  if (game[side] && side === seat.role) return
+  take(game[side] ? { ...seat, role: side } : WATCHER)
   showSeat()
 }
 

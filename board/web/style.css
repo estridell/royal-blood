@@ -3,7 +3,7 @@
   src: url(fonts/openmono-kinky-400.woff2) format("woff2");
 }
 
-:root { color-scheme: dark; }
+:root { color-scheme: dark; --w: 792; --h: 572; }
 
 body {
   min-height: 100vh;
@@ -16,9 +16,9 @@ body {
   font: 11px/1.5 OpenMono, monospace;
 }
 
-/* The size of the board is 528 by 616 points. The page changes the scale to fit the window. */
+/* main.js sets the size of the board, in points. The page changes the scale to fit the window. */
 main {
-  --width: min(100vw - 24px, (100vh - 60px) * 528 / 616, 792px);
+  --width: min(100vw - 24px, (100vh - 60px) * var(--w) / var(--h), var(--w) * 1.5px);
   width: var(--width);
   border-radius: 6px;
   overflow: clip;
@@ -26,11 +26,11 @@ main {
   box-shadow: 0 0 0 1px #23211e, 0 20px 44px -16px #000d;
 }
 
-#surface { position: relative; aspect-ratio: 528 / 616; }
+#surface { position: relative; aspect-ratio: var(--w) / var(--h); }
 #ink { width: 100%; height: 100%; display: block; }
 
 /* These buttons are above the canvas. Thus, keyboards and screen readers can also use the board. */
-#access { position: absolute; top: 0; left: 0; width: 528px; height: 616px; transform-origin: 0 0; }
+#access { position: absolute; top: 0; left: 0; width: calc(var(--w) * 1px); height: calc(var(--h) * 1px); transform-origin: 0 0; }
 #access button {
   position: absolute;
   top: 0;

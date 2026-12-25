@@ -5,6 +5,7 @@
 /// If there is a clock, the maximum time for a move is 1/30 of the remaining time.
 namespace stockfish
 
+@derive(Copy)
 pub struct EngineQuit {}
 
 /// Sends `commands`. Then finds the first line that starts with `answer`, and returns its end.
@@ -33,9 +34,12 @@ pub fn main() -> u8 {
         let think = std.sys.Env.var("STOCKFISH_MS") ?? "500"
         let think = std.num.parse_u64(think) ?? 500
         let .Ok(engine) = try std.sys.spawn_io(std.sys.command(program), std.sys.SpawnOptions.piped()) else {
-            table.give_up(if program == "stockfish" {
+            let reason = if program == "stockfish" {
                 "Stockfish is not installed. Install it from stockfishchess.org. Then select stockfish again."
-            } else { "The program $program does not start. Correct the STOCKFISH variable." })
+            } else { "The program $program does not start. Correct the STOCKFISH variable." }
+            table.give_up(reason) catch {
+                http.ClientError.Request { .. } | http.ClientError.Response { .. } => std.sys.Stdio.eprintln("stockfish: $reason")
+            }
             return 1
         }
         let played: Option<()> = try {

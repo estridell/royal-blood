@@ -4,11 +4,10 @@ namespace table
 const POLL: std.time.Duration = std.time.Duration { ns: 200_000_000 }
 
 /// Releases the seat and shows the reason to all users.
-pub fn give_up(reason: str) needs { http.Call, std.sys.Env } {
+pub fn give_up(reason: str) needs { http.Call, std.sys.Env } fails { http.ClientError } {
     let api = Api.Http.Client { base: std.sys.Env.var("ROYAL_BLOOD_URL") ?? "http://127.0.0.1:$PORT" }
-    let color = std.sys.Env.var("ROYAL_BLOOD_COLOR") ?? ""
     let token = std.sys.Env.var("ROYAL_BLOOD_TOKEN") ?? ""
-    let _ = try api.leave(Leave { color, token, reason: .Some(reason.clone()) })
+    let _ = api.leave(Leave { token, reason: .Some(reason.clone()) })?
 }
 
 /// Plays the seat that the environment variables of the plugin give. On each turn of this side,

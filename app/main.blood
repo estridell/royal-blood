@@ -54,10 +54,9 @@ priv fn run(
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     scope {
-        let white = fork { table.keep_seat(shared, .White, plugins) }
-        let black = fork { table.keep_seat(shared, .Black, plugins) }
+        let rival = fork { table.keep_seat(shared, plugins) }
         let records = fork { table.keep_games(shared, games) }
-        defer { white.cancel(); black.cancel(); records.cancel() }
+        defer { rival.cancel(); records.cancel() }
         provide { table.Api.Live(shared), table.Api.Http.App, WithFiles(site) } {
             http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
         }

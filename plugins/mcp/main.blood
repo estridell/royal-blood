@@ -1,11 +1,11 @@
-/// An MCP server with four tools: `sit`, `look`, `move` and `leave`.
+/// An MCP server with five tools: `sit`, `look`, `move`, `resign` and `leave`.
 ///
 /// `ROYAL_BLOOD_URL` is the address of the table (default: http://127.0.0.1:1616).
 namespace mcp_player
 
 const NAME: str = "agent"
 const NO_INPUT: str = r#"{"type":"object","properties":{}}"#
-const SIT_INPUT: str = r#"{"type":"object","properties":{"color":{"type":"string","enum":["white","black"]}},"required":["color"]}"#
+const SIT_INPUT: str = r#"{"type":"object","properties":{"name":{"type":"string","description":"Your name, such as claude. The board shows it."}}}"#
 const MOVE_INPUT: str = r#"{"type":"object","properties":{"uci":{"type":"string","description":"The start square and the end square, such as e2e4. For a promotion, add a letter, such as e7e8q."}},"required":["uci"]}"#
 
 /// The time that the tools wait for the other player: 100 intervals of 250 ms.
@@ -13,7 +13,7 @@ const NAPS: u64 = 100
 const NAP: std.time.Duration = std.time.Duration { ns: 250_000_000 }
 
 @derive(std.Json)
-pub struct SitInput { color: str }
+pub struct SitInput { name: Option<str> = .None }
 
 @derive(std.Json)
 pub struct MoveInput { uci: str }
@@ -71,6 +71,7 @@ pub fn describe(game: table.Snapshot, color: str) -> str {
     let out = picture(game.fen)
     out.push("\nstatus: ${game.status}, ${game.turn} to move")
     if color != "" { out.push(", you are $color") }
+    if game.winner != "" { out.push("\nwinner: ${game.winner}") }
     if game.moves.len() > 0 { out.push("\nmoves: ${std.text.join(game.moves, " ")}") }
     if game.clock is .Some(clock) {
         out.push("\nseconds left: white ${clock.white / 1000}, black ${clock.black / 1000}")
@@ -83,30 +84,48 @@ pub fn describe(game: table.Snapshot, color: str) -> str {
     out
 }
 
-/// Waits for the turn of this player or the end of the game. Then describes the board.
-priv fn Player.look(p: Player) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
-    for _ in 0..NAPS {
-        let game = p.api.game()?
-        if p.color == "" || game.turn == p.color || game.legal.is_empty() { return describe(game, p.color) }
-        if (try std.tasks.sleep(NAP)).is_err() { break }
+/// Tells the table that this player is ready. Returns false if the table refuses this.
+priv fn Player.confirm(p: Player) -> bool needs { http.Call } fails { http.ClientError } {
+    try { let _ = p.api.ready(table.Ready { token: p.token.clone() })?; true } catch {
+        http.ClientError.Response { .. } => false
+        http.ClientError.Request { method, url, kind } => fail http.ClientError.Request { method, url, kind }
     }
-    "${describe(p.api.game()?, p.color)}\nThe other player did not move. Use `look` again."
 }
 
-priv fn Player.sit(mut p: Player, color: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
-    let ticket = p.api.sit(table.Sit { color: color.clone(), name: NAME })?
+/// Tells the table that this player is ready. Waits for the turn of this player or the end of the game. Then describes the board.
+priv fn Player.look(mut p: Player) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
+    for _ in 0..NAPS {
+        let game = p.api.game()?
+        // Before the game, the host can change sides.
+        if p.color != "" { p.color = if game.host == "white" { "black" } else { "white" } }
+        if p.color != "" && game.status == "waiting" {
+            if !game.ready.contains(p.color) && !p.confirm()? {
+                return "You do not have a seat, or the game started. Use `look` again. If you have no seat, use `sit`."
+            }
+        } else if p.color == "" || game.turn == p.color || game.legal.is_empty() { return describe(game, p.color) }
+        if (try std.tasks.sleep(NAP)).is_err() { break }
+    }
+    "${describe(p.api.game()?, p.color)}\nThe other player is not ready or did not move. Use `look` again."
+}
+
+priv fn Player.sit(mut p: Player, name: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
+    let ticket = p.api.sit(table.Sit { name: name.clone() })?
     p.color = ticket.color.clone()
     p.token = ticket.token.clone()
     p.look()?
 }
 
-priv fn Player.play(p: Player, uci: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
+priv fn Player.play(mut p: Player, uci: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
     p.api.play(table.Play { uci: uci.clone(), token: p.token.clone() })?
     p.look()?
 }
 
+priv fn Player.resign(p: Player) -> str needs { http.Call } fails { http.ClientError } {
+    describe(p.api.resign(table.Resign { token: p.token.clone() })?, p.color)
+}
+
 priv fn Player.leave(mut p: Player) -> str needs { http.Call } fails { http.ClientError } {
-    p.api.leave(table.Leave { color: p.color.clone(), token: p.token.clone() })?
+    p.api.leave(table.Leave { token: p.token.clone() })?
     p.color = ""
     p.token = ""
     "You released your seat."
@@ -116,8 +135,9 @@ priv fn answer(
     mut p: Player, call: mcp.Tool.Call,
 ) -> mcp.Tool.Result needs { http.Call, std.tasks.Tasks } {
     let said: Option<str> = match call.name {
-        "sit" => if (try call.decode<SitInput>()) is .Ok(input) { try p.sit(input.color) } else { .None }
+        "sit" => if (try call.decode<SitInput>()) is .Ok(input) { try p.sit(input.name ?? NAME) } else { .None }
         "move" => if (try call.decode<MoveInput>()) is .Ok(input) { try p.play(input.uci) } else { .None }
+        "resign" => try p.resign()
         "leave" => try p.leave()
         _ => try p.look()
     }
@@ -125,6 +145,7 @@ priv fn answer(
     mcp.Tool.Result.error(match call.name {
         "sit" => "The seat is not empty, or there is no table."
         "move" => "The table did not accept the move. Use `look` to see the turn and the legal moves."
+        "resign" => "You can resign only during a game in which you have a seat."
         _ => "There is no table."
     })
 }
@@ -138,9 +159,10 @@ pub fn main() -> u8 {
         let player = Player { api: table.Api.Http.Client { base } }
         try {
             let catalog = mcp.Catalog.new(tools: [
-                mcp.Tool.new("sit", "Get a seat at the chess table. Then wait for your turn.", mcp.Schema.parse(SIT_INPUT)?)
+                mcp.Tool.new("sit", "Join the game at the chess table. The host selects your side. Then wait for your turn.", mcp.Schema.parse(SIT_INPUT)?)
                 mcp.Tool.new("look", "Wait for your turn. Then see the board and your legal moves.", mcp.Schema.parse(NO_INPUT)?)
                 mcp.Tool.new("move", "Play a move. Then wait for the move of the other player.", mcp.Schema.parse(MOVE_INPUT)?)
+                mcp.Tool.new("resign", "Stop the game. The other player wins.", mcp.Schema.parse(NO_INPUT)?)
                 mcp.Tool.new("leave", "Release your seat.", mcp.Schema.parse(NO_INPUT)?)
             ])?
             let session = mcp.Session.new(mcp.Session.Config.new("royal-blood", "0.1.0"), move catalog)?

@@ -17,7 +17,6 @@ const PIECE_H: f32 = 52.5
 /// The distance in points from the center of a piece to its top or bottom.
 const SCALE: f32 = 26.0
 
-@derive(Copy)
 struct Ink { deep: ui.Color, body: ui.Color, high: ui.Color, glow: ui.Color, shine: ui.Color }
 
 /// The shape of a round piece is a list of heights and radii, from the top to the bottom.

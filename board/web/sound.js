@@ -34,11 +34,12 @@ function snap(at, length, volume) {
   fade(noise, at, length, volume)
 }
 
+// Small speakers do not play low frequencies. Thus, each sound has a part above 500 Hz.
 const SOUNDS = {
-  move(at) { drum(at, 260, 120, 0.09, 0.5) },
-  capture(at) { drum(at, 200, 70, 0.14, 0.6); snap(at, 0.06, 0.2) },
-  check(at) { drum(at, 520, 380, 0.1, 0.35); drum(at + 0.11, 700, 520, 0.14, 0.35) },
-  end(at) { for (const [i, note] of [392, 311, 196].entries()) drum(at + i * 0.16, note, note / 2, 0.45, 0.45) },
+  move(at) { drum(at, 950, 520, 0.16, 0.65); drum(at, 320, 160, 0.16, 0.35); snap(at, 0.04, 0.2) },
+  capture(at) { drum(at, 760, 340, 0.24, 0.6); drum(at, 240, 90, 0.24, 0.3); snap(at, 0.12, 0.35) },
+  check(at) { drum(at, 880, 780, 0.2, 0.7); drum(at + 0.13, 1175, 1040, 0.3, 0.7) },
+  end(at) { for (const [i, note] of [784, 622, 392].entries()) drum(at + i * 0.18, note, note * 0.9, 0.7, 0.7) },
 }
 
 const men = game => game.fen.split(' ')[0].replace(/[^a-z]/gi, '').length

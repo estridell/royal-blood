@@ -22,14 +22,15 @@ pub struct Plugins {
     pub env: Vec<str>
 }
 
-/// Operates the plugin that has the `color` seat. Stops when the task scope stops.
+/// Operates the plugin that is the opponent. Stops when the task scope stops.
 pub fn keep_seat(
-    shared: view Shared<Mutex<Table>>, color: chess.Color, plugins: Plugins,
+    shared: view Shared<Mutex<Table>>, plugins: Plugins,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     loop {
         let found = plugins_in(plugins.folder)
         shared.with_mutex { mut t => t.offer(found.clone()) }
-        if shared.with_mutex({ t => t.plugin(color) }) is .Some(seat) {
+        if shared.with_mutex({ t => t.plugin() }) is .Some(seat) {
+            let color = shared.with_mutex { t => t.rival_side() }
             try {
                 run_plugin(shared, color, plugins, seat)?
             } catch {
@@ -37,7 +38,7 @@ pub fn keep_seat(
             }
             // A plugin that gives a reason has released its seat before this point.
             shared.with_mutex { mut t =>
-                if t.sits(color, seat.token) { t.leave(color, seat.token, "An error stopped ${seat.name}. Read the messages in the terminal.") ?? () }
+                if t.sits(seat.token) { t.leave(seat.token, "An error stopped ${seat.name}. Read the messages in the terminal.") ?? () }
             }
         }
         if (try std.tasks.sleep(BEAT)).is_err() { return }
@@ -59,7 +60,7 @@ priv fn run_plugin(
     })?
     loop {
         let is_done = (child.try_wait() ?? .None).is_some()
-        let is_seated = shared.with_mutex { t => t.sits(color, seat.token) }
+        let is_seated = shared.with_mutex { t => t.sits(seat.token) }
         if is_done || !is_seated || (try std.tasks.sleep(BEAT)).is_err() { break }
     }
     child.abort()

@@ -4,11 +4,13 @@ namespace board
 const FRAME: std.time.Duration = std.time.Duration { ns: 16_000_000 }
 /// The page sends this key after it supplies a new game.
 const NEWS: ui.KeyIn = ui.KeyIn.Hotkey { id: 1 }
+/// The page sends these keys for the arrow keys: left, right, up and down.
+const STEPS: [(u32, Msg); 4] = [(2, .Back), (3, .Forward), (4, .First), (5, .Live)]
 
 /// The available clocks: the start time, and the added time for each move, in seconds.
 const CLOCKS: [(u64, u64); 6] = [(0, 0), (60, 0), (180, 2), (300, 0), (600, 0), (900, 10)]
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct Clock { seconds: u64, increment: u64, white: u64, black: u64 }
 
 /// The data that the board shows. Refer to `table.Snapshot`.
@@ -17,6 +19,9 @@ pub struct Game {
     version: u64
     fen: str
     status: str
+    winner: str
+    ready: Vec<str>
+    host: str
     moves: Vec<str>
     legal: Vec<str>
     white: str
@@ -32,17 +37,31 @@ pub enum Role { Watcher, Host, White, Black }
 pub enum Msg {
     Tap(u64)
     Promote(chess.Kind)
-    /// Give the far seat to a plugin. The number is its position in the list.
+    /// Make a plugin the opponent. The number is its position in the list.
     Invite(u64)
-    /// Release the far seat.
+    /// Remove the opponent.
     Dismiss
-    /// Get an empty seat.
+    /// Become the opponent of the host.
     Sit
     Leave
+    Ready
+    /// Go back to the menu for a new game.
     Restart
     Flip
-    /// Select the next clock.
-    Clock
+    /// Select the side of the host.
+    Side(chess.Color)
+    /// Select a clock. The number is its position in `CLOCKS`.
+    Clock(u64)
+    /// Ask the user to confirm. Then resign, or continue the game.
+    AskResign
+    Resign
+    Continue
+    /// Show the position after this number of moves.
+    Show(u64)
+    First
+    Back
+    Forward
+    Live
     News
     Frame
 }
@@ -50,10 +69,18 @@ pub enum Msg {
 pub struct State {
     news: Option<Game> = .None
     game: Option<Game> = .None
-    position: chess.Position
+    /// The position after each move. The first item is the start position.
+    track: Vec<chess.Position>
+    /// The moves in standard notation.
+    sans: Vec<str> = []
+    /// The number of moves on the screen. It is less than `sans.len()` if the user looks back.
+    at: u64 = 0
+    is_resigning: bool = false
     legal: Vec<chess.Move> = []
     role: Role = .Watcher
     is_flipped: bool = false
+    /// The panel is below the board, and not at its right side.
+    is_tall: bool = false
     selected: Option<u64> = .None
     /// A promotion for which the player must select a piece.
     promoting: Option<chess.Move> = .None
@@ -66,10 +93,34 @@ pub struct State {
     orders: str = ""
 }
 
-pub fn State.new() -> State { State { position: chess.Position.start() } }
+pub fn State.new() -> State { State { track: [chess.Position.start()] } }
 
 /// The color at the top of the board.
 fn State.far_side(s: State) -> chess.Color { if s.is_flipped { .White } else { .Black } }
+
+/// The position on the screen, and the current position of the game.
+fn State.position(s: State) -> chess.Position { s.track[s.at] }
+fn State.current(s: State) -> chess.Position { s.track[s.track.len() - 1] }
+
+fn State.is_live(s: State) -> bool { s.at == s.sans.len() }
+
+/// The side and the name of the opponent of the host.
+fn Game.rival_side(g: Game) -> chess.Color { if g.host == "white" { .Black } else { .White } }
+fn Game.rival(g: Game) -> str { g.name(g.rival_side()) }
+
+/// Tells if the host has no opponent.
+fn State.is_alone(s: State, game: Game) -> bool { s.role == .Host && game.rival() == "" }
+
+/// Tells if the table waits for this user to be ready.
+fn State.must_confirm(s: State, game: Game) -> bool {
+    if game.status != "waiting" || game.rival() == "" { return false }
+    (s.plays(.White) && !game.ready.contains("white")) || (s.plays(.Black) && !game.ready.contains("black"))
+}
+
+/// Tells if this user can resign.
+fn State.can_resign(s: State) -> bool {
+    s.role != .Watcher && s.game is .Some(game) && !game.moves.is_empty() && !game.legal.is_empty()
+}
 
 fn State.is_target(s: State, square: u64) -> bool {
     if s.promoting is .Some(m) { return m.to == square }
@@ -85,16 +136,16 @@ fn State.plays(s: State, color: chess.Color) -> bool {
         .Watcher => false
         .White => color == .White
         .Black => color == .Black
-        .Host => if color == .White { game.white.is_empty() } else { game.black.is_empty() }
+        .Host => color != game.rival_side()
     }
 }
 
 fn State.is_mine(s: State, square: u64) -> bool {
-    s.position.board[square] is .Some(it) && s.plays(it.color)
+    s.position().board[square] is .Some(it) && s.plays(it.color)
 }
 
 /// Counts the captured pieces.
-priv fn count_taken(moves: Vec<str>) -> [u64; 12] {
+priv fn count_taken(moves: [str]) -> [u64; 12] {
     let counts: [u64; 12] = [0; 12]
     let p = chess.Position.start()
     for uci in moves {
@@ -105,33 +156,72 @@ priv fn count_taken(moves: Vec<str>) -> [u64; 12] {
     counts
 }
 
+/// Shows the position after `at` moves.
+priv fn State.show(mut s: State, at: u64) {
+    s.at = std.num.min(at, s.sans.len())
+    s.promoting = .None
+    s.is_resigning = false
+    s.last = .None
+    let .Some(game) = s.game.clone() else { return }
+    s.taken = count_taken(game.moves[0..s.at])
+    if s.at > 0 { s.last = chess.Move.parse(game.moves[s.at - 1]) }
+}
+
+/// Adds the new moves of `game` to the track. First removes the moves that are not in `game`.
+priv fn State.follow(mut s: State, game: Game) {
+    let same: u64 = 0
+    if s.game is .Some(old) {
+        while same < s.sans.len() && same < game.moves.len() && old.moves[same] == game.moves[same] { same += 1 }
+    }
+    s.sans.truncate(same)
+    s.track.truncate(same + 1)
+    for i in same..game.moves.len() {
+        let .Some(m) = chess.Move.parse(game.moves[i]) else { return }
+        let p = s.current()
+        s.sans.push(p.san(m))
+        s.track.push(p.after(m))
+    }
+}
+
 /// Uses a new game from the table. Tells if the game has a new move.
 fn State.update(mut s: State, move game: Game) -> bool {
+    // If the side of the host changes, show that side at the bottom.
+    let is_new_side = s.role == .Host && !(s.game is .Some(old) && old.host == game.host)
+    if is_new_side { s.is_flipped = game.host == "black" }
+    let is_move = s.accept(move game)
+    is_move
+}
+
+priv fn State.accept(mut s: State, move game: Game) -> bool {
     // Only a clock or a seat is different. Do not change the selection.
     if s.game is .Some(old) && old.fen == game.fen && old.moves == game.moves && old.legal == game.legal {
         s.game = .Some(game)
         return false
     }
     let is_move = s.game is .Some(old) && game.moves.len() > old.moves.len()
-    s.position = chess.Position.parse(game.fen) ?? s.position
+    s.follow(game)
     s.legal = []
     for uci in game.legal {
         if chess.Move.parse(uci) is .Some(m) { s.legal.push(m) }
     }
-    s.last = .None
-    for uci in game.moves { s.last = chess.Move.parse(uci) }
-    s.taken = count_taken(game.moves)
-    s.promoting = .None
+    let was_live = s.game.is_none() || is_move || s.at >= s.sans.len()
     s.game = .Some(game)
+    s.show(if was_live { s.sans.len() } else { s.at })
     if s.selected is .Some(at) && !(is_move && s.is_mine(at)) { s.selected = .None }
     is_move
 }
 
 /// Processes a click on a square. The user can select each piece of their color, also a piece
-/// that cannot move. Returns a move if the click completes one.
+/// that cannot move. Returns a move if the click completes one. If the user looks back, the click
+/// shows the current position.
 fn State.tap(mut s: State, square: u64) -> Option<chess.Move> {
     s.promoting = .None
-    if s.selected is .Some(from) && s.plays(s.position.turn) {
+    s.is_resigning = false
+    if !s.is_live() {
+        s.show(s.sans.len())
+        return .None
+    }
+    if s.selected is .Some(from) && s.plays(s.position().turn) {
         for m in s.legal {
             if m.from != from || m.to != square { continue }
             if m.promotion.is_some() {
@@ -148,6 +238,15 @@ fn State.tap(mut s: State, square: u64) -> Option<chess.Move> {
 
 priv fn State.play(mut s: State, m: chess.Move) { s.orders.push("move {\"uci\":\"${m.uci()}\"}\n") }
 
+/// Shows a different position and moves its last piece.
+priv fn State.jump(mut s: State, at: u64, mut cmds: ui.Cmds<Msg>) {
+    if at == s.at || at > s.sans.len() { return }
+    s.show(at)
+    s.selected = .None
+    if s.age >= REST { cmds.after(FRAME, .Frame) }
+    s.age = 0
+}
+
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
         .Tap(square) => if s.tap(square) is .Some(m) { s.play(m) }
@@ -158,30 +257,33 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .Invite(i) => if s.game is .Some(game) && i < game.opponents.len() {
             let name = std.json.encode(game.opponents[i])
-            s.orders.push("invite {\"color\":\"${s.far_side().name()}\",\"name\":$name}\n")
+            s.orders.push("invite {\"name\":$name}\n")
         }
-        .Dismiss => s.orders.push("leave {\"color\":\"${s.far_side().name()}\"}\n")
-        .Sit => if s.game is .Some(game) {
-            let color = if game.black.is_empty() { "black" } else { "white" }
-            s.orders.push("sit {\"color\":\"$color\",\"name\":\"guest\"}\n")
-        }
-        .Leave => {
-            let color = if s.role is .White { "white" } else { "black" }
-            s.orders.push("leave {\"color\":\"$color\"}\n")
-        }
+        .Dismiss | .Leave => s.orders.push("leave {}\n")
+        .Sit => s.orders.push("sit {\"name\":\"guest\"}\n")
+        .Side(color) => s.orders.push("side {\"color\":\"${color.name()}\"}\n")
+        .Ready => if s.game is .Some(game) && s.must_confirm(game) { s.orders.push("ready {}\n") }
         .Restart => s.orders.push("new {}\n")
         .Flip => s.is_flipped = !s.is_flipped
-        .Clock => if s.game is .Some(game) {
-            let now = if game.clock is .Some(clock) { (clock.seconds, clock.increment) } else { CLOCKS[0] }
-            let next: u64 = 0
-            for i in 0..CLOCKS.len() { if CLOCKS[i] == now { next = (i + 1) % CLOCKS.len() } }
-            let (seconds, increment) = CLOCKS[next]
+        .Clock(i) => {
+            let (seconds, increment) = CLOCKS[i]
             s.orders.push("clock {\"seconds\":$seconds,\"increment\":$increment}\n")
         }
+        .AskResign => s.is_resigning = true
+        .Continue => s.is_resigning = false
+        .Resign => {
+            s.is_resigning = false
+            s.orders.push("resign {}\n")
+        }
+        .Show(at) => s.jump(at, mut cmds)
+        .First => s.jump(0, mut cmds)
+        .Back => if s.at > 0 { s.jump(s.at - 1, mut cmds) }
+        .Forward => s.jump(s.at + 1, mut cmds)
+        .Live => s.jump(s.sans.len(), mut cmds)
         .News => if std.mem.take(mut s.news) is .Some(game) {
             if s.update(game.clone()) {
+                if s.age >= REST { cmds.after(FRAME, .Frame) }
                 s.age = 0
-                cmds.after(FRAME, .Frame)
             }
         }
         .Frame => if s.age < REST {

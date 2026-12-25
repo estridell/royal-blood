@@ -3,7 +3,7 @@
 # This program uses curl and jq.
 
 command -v jq > /dev/null || curl -sf -o /dev/null "$ROYAL_BLOOD_URL/api/leave" --json "{
-    \"color\": \"$ROYAL_BLOOD_COLOR\", \"token\": \"$ROYAL_BLOOD_TOKEN\", \"reason\": \"jq is not installed. Install it. Then select random again.\"
+    \"token\": \"$ROYAL_BLOOD_TOKEN\", \"reason\": \"jq is not installed. Install it. Then select random again.\"
 }"
 
 while game=$(curl -sf "$ROYAL_BLOOD_URL/api/game"); do

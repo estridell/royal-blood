@@ -4,42 +4,63 @@ priv fn person(name: str) -> Seat { Seat { name: name.clone(), token: name.clone
 
 priv fn is_refused(outcome: Option<()>) -> bool { outcome.is_none() }
 
-test "the host plays the two sides of an empty table" {
+/// A game that started. The host plays White, and Ada plays Black.
+priv fn started() -> Table fails { SeatTaken, NotAllowed, GameStarted } {
     let t = Table.new("host")
+    let _ = t.sit(person("ada"))?
+    t.set_ready("ada")?
+    t.set_ready("host")?
+    t
+}
+
+test "the host cannot play without an opponent" {
+    let t = Table.new("host")
+    assert is_refused(try t.set_ready("host"))
+    t = started()?
     t.play("e2e4", "host")?
-    t.play("e7e5", "host")?
+    assert is_refused(try t.play("e7e5", "host"))
+    t.play("e7e5", "ada")?
     assert t.snapshot().moves == ["e2e4", "e7e5"]
     assert is_refused(try t.play("d2d4", "guess"))
 }
 
 test "a person keeps a seat until its release" {
     let t = Table.new("host")
-    t.sit(.White, person("ada"))?
-    assert (try t.sit(.White, person("eve"))).is_err()
+    t.set_side(.Black, "host", "")?
+    let _ = t.sit(person("ada"))?
+    assert (try t.sit(person("eve"))).is_err()
+    t.set_ready("host")?
+    t.set_ready("ada")?
     assert is_refused(try t.play("e2e4", "host"))
     t.play("e2e4", "ada")?
-    assert (try t.leave(.White, "eve")).is_err()
-    t.leave(.White, "ada")?
-    assert t.snapshot().white == ""
+    assert (try t.leave("eve")).is_err()
+    assert (try t.sit(person("eve"))).is_err()
+    t.leave("ada")?
+    let end = t.snapshot()
+    assert end.white == "" && end.status == "resigned" && end.winner == "black"
+    assert t.take_unsaved()[0].white == "ada"
 }
 
 test "a plugin can replace a plugin, but not a person" {
     let t = Table.new("host")
     t.offer(["random", "stockfish"])
-    t.invite(.Black, "random", "1")?
-    t.invite(.Black, "stockfish", "2")?
-    assert !t.sits(.Black, "1") && t.sits(.Black, "2")
-    assert is_refused(try t.invite(.Black, "../sh", "3"))
-    t.sit(.White, person("ada"))?
-    assert is_refused(try t.invite(.White, "random", "4"))
+    t.invite("random", "1")?
+    t.invite("stockfish", "2")?
+    assert !t.sits("1") && t.sits("2")
+    assert is_refused(try t.invite("../sh", "3"))
+    t.leave("2")?
+    let _ = t.sit(person("ada"))?
+    assert is_refused(try t.invite("random", "4"))
 }
 
 test "each change increases the version" {
-    let t = Table.new("host")
+    let t = started()?
     let before = t.snapshot().version
     t.play("e2e4", "host")?
     t.restart("host")?
     assert t.snapshot().version == before + 2
+    t.set_ready("host")?
+    t.set_ready("ada")?
     assert t.snapshot().legal.len() == 20
 }
 
@@ -48,12 +69,17 @@ test "a game over HTTP" {
     defer std.sync.Shared.release_mutex(move shared)
     provide { std.sys.Random.Fixed, std.sys.Clock.Test, Api.Live(shared), Api.Http.App, http.Call.Loopback } {
         let api = Api.Http.Client { base: "http://table" }
-        let ticket = api.sit(Sit { color: "white", name: "ada" })?
+        api.set_side(SetSide { color: "black", token: "host" })?
+        let ticket = api.sit(Sit { name: "ada" })?
+        assert ticket.color == "white"
+        assert (try api.ready(Ready { token: "guess" })).is_err()
+        api.ready(Ready { token: "host" })?
+        api.ready(Ready { token: ticket.token.clone() })?
         let game = api.play(Play { uci: "e2e4", token: ticket.token.clone() })?
         assert game.turn == "black" && game.white == "ada"
         assert (try api.play(Play { uci: "e2e4", token: "host" })).is_err()
-        assert (try api.sit(Sit { color: "green", name: "eve" })).is_err()
-        assert (try api.invite(Invite { color: "black", name: "x", token: ticket.token.clone() })).is_err()
+        assert (try api.set_side(SetSide { color: "green", token: "host" })).is_err()
+        assert (try api.invite(Invite { name: "x", token: ticket.token.clone() })).is_err()
         assert api.game()? == game
     }
 }
@@ -61,11 +87,14 @@ test "a game over HTTP" {
 test "a clock starts after the first move and can stop the game" {
     let t = Table.new("host")
     t.tick(5000)
+    let _ = t.sit(person("ada"))?
     t.set_clock(60, 2, "host")?
+    t.set_ready("host")?
+    t.set_ready("ada")?
     t.tick(9000)
     t.play("e2e4", "host")?
     t.tick(19000)
-    t.play("e7e5", "host")?
+    t.play("e7e5", "ada")?
     assert t.snapshot().clock is .Some(clock) && clock.white == 60000 && clock.black == 52000
     assert is_refused(try t.set_clock(30, 0, "host"))
     t.tick(79000)
@@ -80,9 +109,11 @@ test "a clock starts after the first move and can stop the game" {
 
 test "a saved game has the names of its players" {
     let t = Table.new("host")
-    t.sit(.Black, person("ada"))?
+    let _ = t.sit(person("ada"))?
+    t.set_ready("host")?
+    t.set_ready("ada")?
     for (uci, token) in [("f2f3", "host"), ("e7e5", "ada"), ("g2g4", "host"), ("d8h4", "ada")] { t.play(uci, token)? }
-    t.leave(.Black, "ada")?
+    t.leave("ada")?
     t.restart("host")?
     let records = t.take_unsaved()
     let pgn = records[0].pgn("2026.12.25")
@@ -94,9 +125,72 @@ test "a saved game has the names of its players" {
 test "a player can give a reason" {
     let t = Table.new("host")
     t.offer(["stockfish"])
-    t.invite(.Black, "stockfish", "1")?
-    t.leave(.Black, "1", "not installed")?
+    t.invite("stockfish", "1")?
+    t.leave("1", "not installed")?
     assert t.snapshot().notice == "not installed" && t.snapshot().black == ""
-    t.invite(.Black, "stockfish", "2")?
+    t.invite("stockfish", "2")?
     assert t.snapshot().notice == ""
+}
+
+test "a player can resign during the game" {
+    let t = Table.new("host")
+    let _ = t.sit(person("ada"))?
+    assert is_refused(try t.resign("ada"))
+    t.set_ready("host")?
+    t.set_ready("ada")?
+    t.play("e2e4", "host")?
+    t.play("e7e5", "ada")?
+    assert is_refused(try t.resign("guess"))
+    t.resign("ada")?
+    let end = t.snapshot()
+    assert end.status == "resigned" && end.winner == "white" && end.legal.is_empty()
+    assert is_refused(try t.play("d2d4", "host")) && is_refused(try t.resign("host"))
+    assert t.take_unsaved()[0].result == "1-0"
+    t.restart("host")?
+    assert t.snapshot().status == "waiting" && t.snapshot().winner == ""
+}
+
+test "the game starts when the two sides are ready" {
+    let t = Table.new("host")
+    assert is_refused(try t.play("e2e4", "host")) && t.snapshot().legal.is_empty()
+    let _ = t.sit(person("ada"))?
+    t.set_ready("ada")?
+    assert t.snapshot().status == "waiting" && t.snapshot().ready == ["black"]
+    t.set_clock(60, 0, "host")?
+    assert t.snapshot().ready.is_empty()
+    t.set_ready("ada")?
+    t.set_ready("host")?
+    assert t.snapshot().status == "playing"
+    assert is_refused(try t.set_ready("host"))
+}
+
+test "a plugin is always ready and can change sides" {
+    let t = Table.new("host")
+    t.offer(["random"])
+    t.invite("random", "1")?
+    t.set_side(.Black, "host", "2")?
+    assert !t.sits("1") && t.sits("2")
+    assert t.snapshot().status == "waiting" && t.snapshot().ready == ["white"]
+    t.set_ready("host")?
+    assert t.snapshot().status == "playing"
+}
+
+test "the table goes back to the menu if a player leaves before the first move" {
+    let t = started()?
+    t.leave("ada")?
+    assert t.snapshot().status == "waiting" && t.take_unsaved().is_empty()
+}
+
+test "the host selects a side before the game" {
+    let t = Table.new("host")
+    let _ = t.sit(person("ada"))?
+    t.set_ready("ada")?
+    assert is_refused(try t.set_side(.Black, "ada", ""))
+    t.set_side(.Black, "host", "")?
+    assert t.snapshot().host == "black" && t.snapshot().white == "ada" && t.snapshot().ready.is_empty()
+    t.set_ready("host")?
+    t.set_ready("ada")?
+    assert is_refused(try t.set_side(.White, "host", ""))
+    t.play("e2e4", "ada")?
+    t.play("e7e5", "host")?
 }
