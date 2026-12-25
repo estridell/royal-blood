@@ -1,4 +1,4 @@
-/// The table a game is played at: who sits where, whose turn it is, and the HTTP API to it all.
+/// A table has one game and two seats. This package also has the HTTP API.
 Package {
     name: "table"
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]

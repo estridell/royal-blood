@@ -1,14 +1,14 @@
 /// An MCP server with four tools: `sit`, `look`, `move` and `leave`.
 ///
-/// It plays at the table in `ROYAL_BLOOD_URL` (default http://127.0.0.1:1616).
+/// `ROYAL_BLOOD_URL` is the address of the table (default: http://127.0.0.1:1616).
 namespace mcp_player
 
 const NAME: str = "agent"
 const NO_INPUT: str = r#"{"type":"object","properties":{}}"#
 const SIT_INPUT: str = r#"{"type":"object","properties":{"color":{"type":"string","enum":["white","black"]}},"required":["color"]}"#
-const MOVE_INPUT: str = r#"{"type":"object","properties":{"uci":{"type":"string","description":"From and to square, such as e2e4, plus a letter to promote, such as e7e8q"}},"required":["uci"]}"#
+const MOVE_INPUT: str = r#"{"type":"object","properties":{"uci":{"type":"string","description":"The start square and the end square, such as e2e4. For a promotion, add a letter, such as e7e8q."}},"required":["uci"]}"#
 
-/// How long `move` and `look` wait for the other player: 100 naps of 250 ms.
+/// The time that the tools wait for the other player: 100 intervals of 250 ms.
 const NAPS: u64 = 100
 const NAP: std.time.Duration = std.time.Duration { ns: 250_000_000 }
 
@@ -24,7 +24,7 @@ pub struct Player {
     token: str = ""
 }
 
-/// The board as text, white at the bottom, capitals for white.
+/// The board as text. White is at the bottom and has capital letters.
 pub fn picture(fen: str) -> str {
     let out = ""
     let rank: u64 = 8
@@ -46,23 +46,51 @@ pub fn picture(fen: str) -> str {
     out
 }
 
+priv fn pieces(p: chess.Position, squares: Vec<u64>) -> str {
+    let names: Vec<str> = []
+    for square in squares {
+        if p.board[square] is .Some(it) { names.push("${it.kind.name()} ${chess.square_name(square)}") }
+    }
+    if names.is_empty() { "nothing" } else { std.text.join(names, " and ") }
+}
+
+/// The pieces of `color` that the other side attacks. Gives the attackers and the guards.
+pub fn threats(p: chess.Position, color: chess.Color) -> str {
+    let out = ""
+    for square in 0..64u64 {
+        let .Some(it) = p.board[square] else { continue }
+        let attackers = p.bearing(square, color.other())
+        if it.color != color || it.kind is .King || attackers.is_empty() { continue }
+        let guards = pieces(p, p.bearing(square, color))
+        out.push("\n  ${it.kind.name()} ${chess.square_name(square)}, attacked by ${pieces(p, attackers)}, guarded by $guards")
+    }
+    if out == "" { " none" } else { out }
+}
+
 pub fn describe(game: table.Snapshot, color: str) -> str {
     let out = picture(game.fen)
     out.push("\nstatus: ${game.status}, ${game.turn} to move")
     if color != "" { out.push(", you are $color") }
-    if game.moves.len() > 0 { out.push("\nmoves so far: ${std.text.join(game.moves, " ")}") }
+    if game.moves.len() > 0 { out.push("\nmoves: ${std.text.join(game.moves, " ")}") }
+    if game.clock is .Some(clock) {
+        out.push("\nseconds left: white ${clock.white / 1000}, black ${clock.black / 1000}")
+    }
+    if table.color_named(color) is .Some(mine) && (try chess.Position.parse(game.fen)) is .Ok(p) {
+        out.push("\nyour pieces under attack:${threats(p, mine)}")
+        out.push("\ntheir pieces under attack:${threats(p, mine.other())}")
+    }
     if game.turn == color { out.push("\nyour legal moves: ${std.text.join(game.legal, " ")}") }
     out
 }
 
-/// Waits until it's this player's turn or the game ends, then describes the board.
+/// Waits for the turn of this player or the end of the game. Then describes the board.
 priv fn Player.look(p: Player) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
     for _ in 0..NAPS {
         let game = p.api.game()?
         if p.color == "" || game.turn == p.color || game.legal.is_empty() { return describe(game, p.color) }
         if (try std.tasks.sleep(NAP)).is_err() { break }
     }
-    "${describe(p.api.game()?, p.color)}\nstill waiting for the other player; look again"
+    "${describe(p.api.game()?, p.color)}\nThe other player did not move. Use `look` again."
 }
 
 priv fn Player.sit(mut p: Player, color: str) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
@@ -81,7 +109,7 @@ priv fn Player.leave(mut p: Player) -> str needs { http.Call } fails { http.Clie
     p.api.leave(table.Leave { color: p.color.clone(), token: p.token.clone() })?
     p.color = ""
     p.token = ""
-    "you left the table"
+    "You released your seat."
 }
 
 priv fn answer(
@@ -95,9 +123,9 @@ priv fn answer(
     }
     if said is .Some(text) { return mcp.Tool.Result.text(text) }
     mcp.Tool.Result.error(match call.name {
-        "sit" => "that seat is taken, or no table is open"
-        "move" => "the table refused that move; use `look` to see whose turn it is and what's legal"
-        _ => "no table is open"
+        "sit" => "The seat is not empty, or there is no table."
+        "move" => "The table did not accept the move. Use `look` to see the turn and the legal moves."
+        _ => "There is no table."
     })
 }
 
@@ -110,10 +138,10 @@ pub fn main() -> u8 {
         let player = Player { api: table.Api.Http.Client { base } }
         try {
             let catalog = mcp.Catalog.new(tools: [
-                mcp.Tool.new("sit", "Take a seat at the chess table, then wait for your turn.", mcp.Schema.parse(SIT_INPUT)?)
-                mcp.Tool.new("look", "Wait for your turn, then see the board and your legal moves.", mcp.Schema.parse(NO_INPUT)?)
-                mcp.Tool.new("move", "Play a move, then wait for the reply.", mcp.Schema.parse(MOVE_INPUT)?)
-                mcp.Tool.new("leave", "Give up your seat.", mcp.Schema.parse(NO_INPUT)?)
+                mcp.Tool.new("sit", "Get a seat at the chess table. Then wait for your turn.", mcp.Schema.parse(SIT_INPUT)?)
+                mcp.Tool.new("look", "Wait for your turn. Then see the board and your legal moves.", mcp.Schema.parse(NO_INPUT)?)
+                mcp.Tool.new("move", "Play a move. Then wait for the move of the other player.", mcp.Schema.parse(MOVE_INPUT)?)
+                mcp.Tool.new("leave", "Release your seat.", mcp.Schema.parse(NO_INPUT)?)
             ])?
             let session = mcp.Session.new(mcp.Session.Config.new("royal-blood", "0.1.0"), move catalog)?
             let runner = mcp.stdio.Runner.new()

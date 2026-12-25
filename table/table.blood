@@ -1,46 +1,92 @@
-/// The state of a table, without any I/O.
+/// The state of a table. This file has no I/O. The owner of the table calls `tick` to give the time.
 ///
-/// A move needs the token of the side to play. You get one by sitting down. The host's token
-/// also plays for an empty seat, which is how two people share one screen.
+/// Each move must have the token of the side to move. A player gets a token with a seat.
+/// The token of the host can also move for an empty seat. Thus, two persons can use one screen.
 namespace table
 
 pub struct IllegalMove {}
 pub struct SeatTaken {}
 pub struct NotAllowed {}
 pub struct NoSuchOpponent {}
+/// A change of the clock is permitted only before the first move.
+pub struct GameStarted {}
+
+@derive(std.Json, Eq, Show)
+pub struct Clock {
+    /// The start time, and the added time for each move.
+    seconds: u64
+    increment: u64
+    /// The remaining time of each side, in milliseconds.
+    white: u64
+    black: u64
+}
+
+/// A game to save. It has a minimum of one move.
+pub struct Record {
+    /// The number of the game at this table.
+    pub number: u64
+    pub game: chess.Game
+    pub white: str
+    pub black: str
+    pub result: str
+    pub clock: Option<Clock>
+}
 
 @derive(std.Json, Eq, Show)
 pub struct Snapshot {
-    /// Goes up with every change.
+    /// Increases with each change.
     version: u64
     fen: str
     turn: str
-    /// `playing`, `check`, `checkmate`, `stalemate` or `draw`.
+    /// `playing`, `check`, `checkmate`, `stalemate`, `draw` or `timeout`.
     status: str
-    /// The game so far and the moves allowed now, in UCI notation.
+    /// The moves of the game, and the legal moves now, in UCI notation.
     moves: Vec<str>
     legal: Vec<str>
-    /// Who sits where. Empty means nobody.
+    /// The name of the player in each seat. It is empty if the seat is empty.
     white: str
     black: str
-    /// The plugins that can be invited.
+    /// Absent if the game has no clock.
+    clock: Option<Clock>
+    /// The available plugins.
     opponents: Vec<str>
+    /// The reason that the last player gave when it released its seat.
+    notice: str
+    /// The address for other computers. It is empty if only this computer can connect.
+    address: str
 }
 
 pub struct Seat {
     pub name: str
     pub token: str
-    /// The table started this player, and has to stop it.
+    /// The table started this player and must stop it.
     pub is_plugin: bool
 }
 
 pub struct Table {
+    pub address: str = ""
+    priv notice: str = ""
     priv game: chess.Game
     priv host: str
     priv version: u64
     priv seats: [Option<Seat>; 2]
     priv opponents: Vec<str>
+    priv clock: Option<Clock> = .None
+    /// The time of the last `tick`, in milliseconds.
+    priv now: u64 = 0
+    priv is_out_of_time: bool = false
+    /// The number of this game, and the names of its players.
+    priv number: u64 = 1
+    priv players: [str; 2] = [NOBODY, NOBODY]
+    priv unsaved: Vec<Record> = []
 }
+
+/// The name in a saved game for a player without a seat.
+const NOBODY: str = "human"
+/// One day, and one hour.
+const MAX_SECONDS: u64 = 86400
+const MAX_INCREMENT: u64 = 3600
+const MAX_REASON: u64 = 160
 
 priv fn index(color: chess.Color) -> u64 { if color is .White { 0 } else { 1 } }
 
@@ -56,28 +102,101 @@ pub fn Table.name(t: Table, color: chess.Color) -> str {
     if t.seats[index(color)] is .Some(seat) { seat.name.clone() } else { "" }
 }
 
+priv fn Table.is_over(t: Table) -> bool { t.is_out_of_time || t.game.status().is_over() }
+
+/// If a side has no more time, it loses. But if the other side cannot win, the game is a draw.
+priv fn Table.status(t: Table) -> str {
+    if !t.is_out_of_time { return t.game.status().name() }
+    let p = t.game.position
+    if p.is_alone(p.turn.other()) { "draw" } else { "timeout" }
+}
+
+priv fn Table.result(t: Table) -> str {
+    let is_white_to_move = t.game.position.turn is .White
+    match t.status() {
+        "checkmate" | "timeout" => if is_white_to_move { "0-1" } else { "1-0" }
+        "stalemate" | "draw" => "1/2-1/2"
+        _ => "*"
+    }
+}
+
+/// Sets the time to `now`, in milliseconds. The clocks start after the first move of White.
+pub fn Table.tick(mut t: Table, now: u64) {
+    let spent = std.u64.saturating_sub(now, t.now)
+    t.now = std.num.max(now, t.now)
+    if t.game.moves.is_empty() || t.is_over() { return }
+    let .Some(clock) = t.clock.clone() else { return }
+    let left = if t.game.position.turn is .White {
+        clock.white = std.u64.saturating_sub(clock.white, spent)
+        clock.white
+    } else {
+        clock.black = std.u64.saturating_sub(clock.black, spent)
+        clock.black
+    }
+    t.clock = .Some(clock)
+    if left > 0 { return }
+    t.is_out_of_time = true
+    t.version += 1
+    t.keep()
+}
+
+/// Sets the clock for this game and the subsequent games. If `seconds` is 0, there is no clock.
+pub fn Table.set_clock(
+    mut t: Table, seconds: u64, increment: u64, token: str,
+) fails { NotAllowed, GameStarted } {
+    if !t.is_host(token) { fail NotAllowed {} }
+    if !t.game.moves.is_empty() { fail GameStarted {} }
+    let start = std.num.min(seconds, MAX_SECONDS)
+    t.clock = if start == 0 { .None } else {
+        .Some(Clock {
+            seconds: start, increment: std.num.min(increment, MAX_INCREMENT)
+            white: start * 1000, black: start * 1000
+        })
+    }
+    t.version += 1
+}
+
+/// Adds the game to the games to save. Replaces its previous record.
+priv fn Table.keep(mut t: Table) {
+    let record = Record {
+        number: t.number, game: t.game.clone(), result: t.result(), clock: t.clock.clone()
+        white: t.players[0].clone(), black: t.players[1].clone()
+    }
+    let count = t.unsaved.len()
+    if count > 0 && t.unsaved[count - 1].number == t.number {
+        t.unsaved[count - 1] = record
+    } else {
+        t.unsaved.push(record)
+    }
+}
+
+/// Removes and returns the games that changed since the last call.
+pub fn Table.take_unsaved(mut t: Table) -> Vec<Record> { std.mem.take(mut t.unsaved) }
+
 pub fn Table.snapshot(t: Table) -> Snapshot {
-    let status = t.game.status()
     let legal: Vec<str> = []
-    if !status.is_over() {
+    if !t.is_over() {
         for m in t.game.position.legal() { legal.push(m.uci()) }
     }
     Snapshot {
         version: t.version
         fen: t.game.position.fen()
         turn: t.game.position.turn.name()
-        status: status.name()
+        status: t.status()
         moves: t.game.moves.clone()
         legal
         white: t.name(.White)
         black: t.name(.Black)
+        clock: t.clock.clone()
         opponents: t.opponents.clone()
+        notice: t.notice.clone()
+        address: t.address.clone()
     }
 }
 
 pub fn Table.is_host(t: Table, token: str) -> bool { token == t.host }
 
-/// Whether `token` belongs to whoever sits at `color`.
+/// Tells if `token` is the token of the player in the `color` seat.
 pub fn Table.sits(t: Table, color: chess.Color, token: str) -> bool {
     t.seats[index(color)] is .Some(seat) && seat.token == token
 }
@@ -86,17 +205,27 @@ pub fn Table.play(mut t: Table, uci: str, token: str) fails { IllegalMove, NotAl
     let turn = t.game.position.turn
     let is_free = t.seats[index(turn)].is_none()
     if !t.sits(turn, token) && !(is_free && t.is_host(token)) { fail NotAllowed {} }
+    if t.is_out_of_time { fail IllegalMove {} }
     t.game.play(uci) catch { chess.IllegalMove {} => fail IllegalMove {} }
+    t.players[index(turn)] = if is_free { NOBODY } else { t.name(turn) }
+    if t.clock.clone() is .Some(clock) && t.game.moves.len() > 1 {
+        let bonus = clock.increment * 1000
+        if turn is .White { clock.white += bonus } else { clock.black += bonus }
+        t.clock = .Some(clock)
+    }
+    t.notice = ""
     t.version += 1
+    t.keep()
 }
 
 pub fn Table.sit(mut t: Table, color: chess.Color, move seat: Seat) fails { SeatTaken } {
     if t.seats[index(color)].is_some() { fail SeatTaken {} }
     t.seats[index(color)] = .Some(seat)
+    t.notice = ""
     t.version += 1
 }
 
-/// Seats a plugin, in place of the one that sat there. A person keeps their seat.
+/// Gives a seat to a plugin. It can replace a plugin, but not a person.
 pub fn Table.invite(
     mut t: Table, color: chess.Color, name: str, token: str,
 ) fails { SeatTaken, NoSuchOpponent } {
@@ -108,20 +237,27 @@ pub fn Table.invite(
     t.sit(color, Seat { name: name.clone(), token: token.clone(), is_plugin: true })?
 }
 
-/// Frees a seat. Its player can, and so can the host.
-pub fn Table.leave(mut t: Table, color: chess.Color, token: str) fails { NotAllowed } {
+/// Releases a seat. The player and the host can do this. All users see `reason`.
+pub fn Table.leave(mut t: Table, color: chess.Color, token: str, reason: str = "") fails { NotAllowed } {
     if !t.sits(color, token) && !t.is_host(token) { fail NotAllowed {} }
     t.seats[index(color)] = .None
+    t.notice = "${reason[0..std.text.floor_char_boundary(reason, std.num.min(reason.len(), MAX_REASON))]}"
     t.version += 1
 }
 
 pub fn Table.restart(mut t: Table, token: str) fails { NotAllowed } {
     if !t.is_host(token) && !t.sits(.White, token) && !t.sits(.Black, token) { fail NotAllowed {} }
     t.game = chess.Game.new()
+    t.number += 1
+    t.players = [NOBODY, NOBODY]
+    t.is_out_of_time = false
+    if t.clock.clone() is .Some(clock) {
+        t.clock = .Some(Clock { white: clock.seconds * 1000, black: clock.seconds * 1000, ..clock })
+    }
     t.version += 1
 }
 
-/// The plugin that should be playing `color`.
+/// The plugin that has the `color` seat.
 pub fn Table.plugin(t: Table, color: chess.Color) -> Option<Seat> {
     if t.seats[index(color)] is .Some(seat) && seat.is_plugin { return .Some(seat.clone()) }
     .None

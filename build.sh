@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds everything into build/: the program, the board it serves, and the plugins.
+# Makes the program, the board and the plugins in build/.
 set -eu
 cd "$(dirname "$0")"
 
@@ -9,8 +9,8 @@ mkdir -p build/web/ui build/plugins
 blood build board --emit cdylib --target wasm32-unknown-unknown -o build/web/board.wasm
 cp -r board/web/. assets/icon.svg build/web/
 
-# `ui.web` ships its JavaScript as source. Two changes: the page needs the module's own exports,
-# and the board is set in OpenMono.
+# The JavaScript of `ui.web` needs two changes. The page uses the exports of the module, and
+# the font is OpenMono.
 cache=${BLOOD_PKG_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/blood/v1/pkgs}
 ui_web=$(grep -A 6 'name: "ui.web"' package.lock | sed -n 's/.*hash: "blake3:\(.*\)"/\1/p')
 for name in abi editor host render trap window; do

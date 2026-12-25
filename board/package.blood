@@ -1,4 +1,4 @@
-/// The board you see: a WebAssembly module that turns a game into pixels, and clicks into moves.
+/// The board on the screen. This WebAssembly module changes a game into pixels, and clicks into moves.
 Package {
     name: "board"
     caps: []

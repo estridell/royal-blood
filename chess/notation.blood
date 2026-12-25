@@ -54,7 +54,7 @@ pub fn Move.parse(text: str) -> Option<Move> {
     .Some(Move { from, to, promotion: .Some(kind) })
 }
 
-/// The FEN fields that decide whether two positions are the same.
+/// The FEN fields that identify a position.
 pub fn Position.key(p: Position) -> str {
     let out = ""
     for row in 0..8u64 {

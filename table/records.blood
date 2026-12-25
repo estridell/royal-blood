@@ -1,0 +1,40 @@
+/// Saves each game as a PGN file.
+namespace table
+
+pub fn Record.pgn(r: Record, date: str) -> str {
+    let control = if r.clock is .Some(clock) { "${clock.seconds}+${clock.increment}" } else { "-" }
+    r.game.pgn([
+        ("Event", "royal blood"), ("Site", "?"), ("Date", date.clone()), ("Round", "-")
+        ("White", r.white.clone()), ("Black", r.black.clone()), ("TimeControl", control)
+    ], r.result)
+}
+
+/// Saves each game to its own file in `folder` after each move. Stops when the task scope stops.
+pub fn keep_games(
+    shared: view Shared<Mutex<Table>>, folder: str,
+) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let number: u64 = 0
+    let path = ""
+    let date = ""
+    loop {
+        let is_last = (try std.tasks.sleep(BEAT)).is_err()
+        let now = now_ms()
+        let records = shared.with_mutex { mut t => t.tick(now); t.take_unsaved() }
+        for record in records {
+            if record.number != number {
+                let wall = std.sys.Clock.wall()
+                let start = std.time.local(wall) ?? std.time.utc(wall)
+                number = record.number
+                path = std.path.join(folder, std.time.format_civil(start, "%Y-%m-%d-%H%M%S.pgn"))
+                date = std.time.format_civil(start, "%Y.%m.%d")
+            }
+            try {
+                std.sys.Fs.make_dir_all(folder)?
+                std.sys.Fs.write_atomic(path, std.bytes.of_str(record.pgn(date)))?
+            } catch {
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("royal-blood: cannot save $path")
+            }
+        }
+        if is_last { return }
+    }
+}

@@ -1,17 +1,34 @@
-/// `royal-blood`: serves a chess table until you stop it.
+/// `royal-blood` operates a chess table until you stop it.
 namespace app
 
 @derive(cli.Command)
 pub struct Options {
-    @cli.Command(help: "Port to serve the table on", default: "1616")
+    @cli.Command(help: "The port of the table", default: "1616")
     port: u16
-    @cli.Command(help: "Let other machines join")
+    @cli.Command(help: "Let other computers connect")
     public: bool
-    @cli.Command(help: "Folder of opponents (default: plugins, next to this program)")
+    @cli.Command(help: "The folder of the opponents (default: plugins, adjacent to this program)")
     plugins: Option<str>
+    @cli.Command(help: "The folder for saved games (default: ~/.local/share/royal-blood/games)")
+    games: Option<str>
 }
 
-/// Runs the server and the plugins, until Ctrl-C.
+/// The default folder for saved games.
+priv fn games_folder(home: str) -> str needs { std.sys.Env } {
+    let user = std.sys.Env.var("HOME").map { move it => std.path.join(it, ".local/share") }
+    let data = std.sys.Env.var("XDG_DATA_HOME") ?? user ?? home
+    std.path.join(data, "royal-blood/games")
+}
+
+/// The address of this computer on the local network.
+priv fn lan_host() -> str needs { std.sys.Env, std.sys.Net } {
+    for addr in std.sys.Net.local_addrs() ?? [] {
+        if !"$addr".starts_with("127.") { return "$addr" }
+    }
+    std.sys.Env.hostname() ?? "localhost"
+}
+
+/// Operates the server and the plugins until you push Ctrl-C.
 priv fn run(
     o: Options, listener: std.os.Fd,
 ) needs {
@@ -22,19 +39,25 @@ priv fn run(
     let home = std.path.parent(program) ?? "."
     let site = std.path.OsPath.from_str(std.path.join(home, "web"))
     let token = table.new_token()
-    let shared = std.sync.Shared.new_mutex(table.Table.new(token))
+    let address = if o.public { "http://${lan_host()}:${o.port}/" } else { "" }
+    let empty = table.Table.new(token)
+    empty.address = address.clone()
+    let shared = std.sync.Shared.new_mutex(move empty)
     defer std.sync.Shared.release_mutex(move shared)
     let url = "http://localhost:${o.port}"
     let env = ["$key=$value" for (key, value) in std.sys.Env.vars() if !key.starts_with("ROYAL_BLOOD_")]
     let plugins = table.Plugins { folder: o.plugins.clone() ?? std.path.join(home, "plugins"), url: "http://127.0.0.1:${o.port}", env }
     std.sys.Stdio.eprintln("play:   $url/#host=$token")
-    if o.public { std.sys.Stdio.eprintln("invite: http://<this machine>:${o.port}/") }
+    if o.public { std.sys.Stdio.eprintln("invite: $address") }
+    let games = o.games.clone() ?? games_folder(home)
+    std.sys.Stdio.eprintln("games:  $games")
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
     scope {
         let white = fork { table.keep_seat(shared, .White, plugins) }
         let black = fork { table.keep_seat(shared, .Black, plugins) }
-        defer { white.cancel(); black.cancel() }
+        let records = fork { table.keep_games(shared, games) }
+        defer { white.cancel(); black.cancel(); records.cancel() }
         provide { table.Api.Live(shared), table.Api.Http.App, WithFiles(site) } {
             http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
         }
@@ -46,12 +69,12 @@ pub fn main() -> u8 {
         try {
             let o = cli.parse<Options>(std.os.args())?
             let .Ok(listener) = try http.listen_on(if o.public { http.ANY_ADDR } else { http.LOOPBACK }, o.port) else {
-                std.sys.Stdio.eprintln("royal-blood: port ${o.port} is taken; try --port")
+                std.sys.Stdio.eprintln("royal-blood: port ${o.port} is not available. Use --port to select a different port.")
                 return 1
             }
             defer std.sys.Net.close_quiet(move listener)
             let served: Option<()> = try run(o, listener)
-            if served.is_none() { std.sys.Stdio.eprintln("royal-blood: the server stopped unexpectedly") }
+            if served.is_none() { std.sys.Stdio.eprintln("royal-blood: an error stopped the server.") }
             if served.is_some() { 0 } else { 1 }
         } catch {
             u => cli.report(u)

@@ -1,12 +1,13 @@
-/// Plays a seat with Stockfish, or any other engine that speaks UCI.
+/// Plays a seat with Stockfish. Other UCI engines are also satisfactory.
 ///
-/// `STOCKFISH` is the program to run (default `stockfish`), `STOCKFISH_ELO` weakens it
-/// (1320 to 3190), and `STOCKFISH_MS` is how long it thinks about a move (default 500).
+/// `STOCKFISH` is the engine program (default: `stockfish`). `STOCKFISH_ELO` decreases its
+/// strength (1320 to 3190). `STOCKFISH_MS` is the time for each move (default: 500).
+/// If there is a clock, the maximum time for a move is 1/30 of the remaining time.
 namespace stockfish
 
 pub struct EngineQuit {}
 
-/// Sends `commands`, then returns the rest of the first line that starts with `answer`.
+/// Sends `commands`. Then finds the first line that starts with `answer`, and returns its end.
 priv fn ask(
     mut engine: std.sys.IoChild, commands: str, answer: str,
 ) -> str fails { std.sys.IoError, EngineQuit } {
@@ -15,7 +16,7 @@ priv fn ask(
     loop {
         if engine.read_stdout_some(mut heard)? == 0 { fail EngineQuit {} }
         let text = heard.to_str() ?? ""
-        // The last line may still be on its way.
+        // It is possible that the last line is not complete.
         let lines = text.split("\n")
         for i in 0..lines.len() - 1 {
             if lines[i].starts_with(answer) { return lines[i].replace(answer, "").trim() }
@@ -30,8 +31,11 @@ pub fn main() -> u8 {
     } {
         let program = std.sys.Env.var("STOCKFISH") ?? "stockfish"
         let think = std.sys.Env.var("STOCKFISH_MS") ?? "500"
+        let think = std.num.parse_u64(think) ?? 500
         let .Ok(engine) = try std.sys.spawn_io(std.sys.command(program), std.sys.SpawnOptions.piped()) else {
-            std.sys.Stdio.eprintln("stockfish: can't run $program; install it or set STOCKFISH")
+            table.give_up(if program == "stockfish" {
+                "Stockfish is not installed. Install it from stockfishchess.org. Then select stockfish again."
+            } else { "The program $program does not start. Correct the STOCKFISH variable." })
             return 1
         }
         let played: Option<()> = try {
@@ -40,6 +44,10 @@ pub fn main() -> u8 {
             }
             ask(mut engine, "isready\n", "readyok")?
             table.play_seat({ game =>
+                let left = if game.clock is .Some(clock) {
+                    if game.turn == "white" { clock.white } else { clock.black }
+                } else { std.u64.MAX }
+                let think = std.num.max(std.num.min(think, left / 30), 1)
                 let line: Option<str> = try ask(mut engine, "position fen ${game.fen}\ngo movetime $think\n", "bestmove ")
                 line.map { move it => it.split(" ")[0].clone() }
             })?

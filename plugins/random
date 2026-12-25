@@ -1,6 +1,10 @@
 #!/bin/sh
-# Plays any legal move. The smallest useful opponent, and a template for your own.
-# Needs curl and jq.
+# Plays a random legal move. Use this program as an example for your opponent.
+# This program uses curl and jq.
+
+command -v jq > /dev/null || curl -sf -o /dev/null "$ROYAL_BLOOD_URL/api/leave" --json "{
+    \"color\": \"$ROYAL_BLOOD_COLOR\", \"token\": \"$ROYAL_BLOOD_TOKEN\", \"reason\": \"jq is not installed. Install it. Then select random again.\"
+}"
 
 while game=$(curl -sf "$ROYAL_BLOOD_URL/api/game"); do
     move=$(echo "$game" | jq -r --arg me "$ROYAL_BLOOD_COLOR" 'select(.turn == $me) | .legal[]' | shuf -n 1)

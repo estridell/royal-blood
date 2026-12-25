@@ -1,9 +1,9 @@
-/// Runs the plugins that sit at a table.
+/// Starts and stops the plugins that play at a table.
 namespace table
 
 const BEAT: std.time.Duration = std.time.Duration { ns: 200_000_000 }
 
-/// The programs in `folder`, by file name. Drop one in and it shows up.
+/// The names of the programs in `folder`.
 priv fn plugins_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
     let names: Vec<str> = []
     for entry in std.sys.Fs.list(folder) ?? [] {
@@ -14,15 +14,15 @@ priv fn plugins_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
     names
 }
 
-/// Where plugins live, and what they are started with.
+/// The folder of the plugins, and the data that they get.
 pub struct Plugins {
     pub folder: str
     pub url: str
-    /// `KEY=VALUE` pairs. Threads can't read the environment, so collect it before you fork.
+    /// `KEY=VALUE` pairs. Threads cannot read the environment. Thus, get it before you fork.
     pub env: Vec<str>
 }
 
-/// Runs whichever plugin sits at `color`, one at a time, until the task scope is cancelled.
+/// Operates the plugin that has the `color` seat. Stops when the task scope stops.
 pub fn keep_seat(
     shared: view Shared<Mutex<Table>>, color: chess.Color, plugins: Plugins,
 ) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
@@ -33,17 +33,18 @@ pub fn keep_seat(
             try {
                 run_plugin(shared, color, plugins, seat)?
             } catch {
-                std.sys.IoError { .. } => std.sys.Stdio.eprintln("royal-blood: can't run ${seat.name}")
+                std.sys.IoError { .. } => std.sys.Stdio.eprintln("royal-blood: cannot start ${seat.name}")
             }
+            // A plugin that gives a reason has released its seat before this point.
             shared.with_mutex { mut t =>
-                if t.sits(color, seat.token) { t.leave(color, seat.token) ?? () }
+                if t.sits(color, seat.token) { t.leave(color, seat.token, "An error stopped ${seat.name}. Read the messages in the terminal.") ?? () }
             }
         }
         if (try std.tasks.sleep(BEAT)).is_err() { return }
     }
 }
 
-/// Returns once the plugin exits, loses its seat, or the task scope is cancelled.
+/// Returns when the plugin stops, when it loses its seat, or when the task scope stops.
 priv fn run_plugin(
     shared: view Shared<Mutex<Table>>, color: chess.Color, plugins: Plugins, seat: Seat,
 ) needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {

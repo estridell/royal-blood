@@ -1,0 +1,67 @@
+/// PGN, the standard format for chess games.
+namespace chess
+
+/// Finds the file, the rank or the square that makes `m` different from moves of equal pieces.
+priv fn Position.origin(p: Position, m: Move) -> str {
+    let has_rival = false
+    let shares_file = false
+    let shares_rank = false
+    for other in p.legal() {
+        if other.to != m.to || other.from == m.from || p.board[other.from] != p.board[m.from] { continue }
+        has_rival = true
+        if other.from % 8 == m.from % 8 { shares_file = true }
+        if other.from / 8 == m.from / 8 { shares_rank = true }
+    }
+    let name = square_name(m.from)
+    if !has_rival { "" } else if !shares_file { "${name[0..1]}" }
+    else if !shares_rank { "${name[1..2]}" } else { name.clone() }
+}
+
+/// A legal move in standard notation, such as `Nxe5+`.
+pub fn Position.san(p: Position, m: Move) -> str {
+    let kind = if p.board[m.from] is .Some(it) { it.kind } else { Kind.Pawn }
+    let takes = if p.taken(m).is_some() { "x" } else { "" }
+    let to = square_name(m.to)
+    let out = match kind {
+        .King if m.from + 2 == m.to => "O-O"
+        .King if m.to + 2 == m.from => "O-O-O"
+        .Pawn => {
+            let from = square_name(m.from)
+            let start = if takes == "" { "" } else { from[0..1] }
+            let end = if m.promotion is .Some(it) { "=${it.letter().upper()}" } else { "" }
+            "$start$takes$to$end"
+        }
+        _ => "${kind.letter().upper()}${p.origin(m)}$takes$to"
+    }
+    let next = p.after(m)
+    if next.in_check(next.turn) { out.push(if next.legal().is_empty() { "#" } else { "+" }) }
+    out
+}
+
+/// Quotation marks, backslashes and line breaks are not permitted in a tag. Replace them.
+priv fn push_tag(mut out: str, name: str, value: str) {
+    let safe = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ")
+    out.push("[$name \"$safe\"]\n")
+}
+
+/// The game with its `tags`. `result` is `1-0`, `0-1` or `1/2-1/2`. It is `*` before the end.
+pub fn Game.pgn(g: Game, tags: [(str, str)], result: str) -> str {
+    let out = ""
+    for (name, value) in tags { push_tag(mut out, name, value) }
+    push_tag(mut out, "Result", result)
+    let p = Position.start()
+    let line = ""
+    for uci in g.moves {
+        let .Some(m) = Move.parse(uci) else { break }
+        let number = if p.turn is .White { "${p.number}. " } else { "" }
+        let word = "$number${p.san(m)}"
+        if line.len() + word.len() >= 79 {
+            out.push("\n${line.trim()}")
+            line = ""
+        }
+        line.push("$word ")
+        p = p.after(m)
+    }
+    out.push("\n$line$result\n")
+    out
+}

@@ -1,10 +1,11 @@
-// Connects the board, which is Blood compiled to WebAssembly, to the table's HTTP API.
+// Connects the board to the HTTP API of the table. The board is WebAssembly, made from Blood.
 import { EV, STRIDE } from './ui/abi.js'
 import { semantics } from './ui/host.js'
 import { decodeHalf, drawQuads2d, labels } from './ui/render.js'
 import { openWindow } from './ui/window.js'
+import { hear } from './sound.js'
 
-const WIDTH = 528, HEIGHT = 564, NEWS = 1, POLL_MS = 250
+const WIDTH = 528, HEIGHT = 616, NEWS = 1, POLL_MS = 250
 const ROLES = { watcher: 0, host: 1, white: 2, black: 3 }
 const WATCHER = { role: 'watcher', token: '' }
 
@@ -13,8 +14,8 @@ const access = document.getElementById('access')
 const status = document.getElementById('status')
 const ctx = canvas.getContext('2d')
 
-// The table prints a link that ends in #host=..., and whoever opens that link runs the game.
-// A fragment never leaves the browser. Everyone else gets a token by sitting down.
+// The server prints a link that ends with #host=. The user of that link is the host.
+// The browser does not send this part of the link. Other users get a token when they join.
 let seat = JSON.parse(sessionStorage.getItem('seat')) ?? WATCHER
 const hostToken = new URLSearchParams(location.hash.slice(1)).get('host')
 if (hostToken) {
@@ -33,7 +34,7 @@ function take(next) {
   sessionStorage.setItem('seat', JSON.stringify(seat))
 }
 
-// --- drawing ---
+// --- draw the board ---
 
 let frameId = 0, timer = 0
 const sync = semantics(access, null, step, null)
@@ -53,8 +54,8 @@ function step(kind = 0, mods = 0, a = 0, b = 0) {
   sendOrders()
 }
 
-// The canvas renderer in `ui.web` leaves strokes to the GPU. The pieces are nothing but short
-// horizontal ones, so draw those as rectangles, one path per color.
+// The canvas renderer in `ui.web` does not draw strokes. The pieces have only short horizontal
+// strokes. Thus, draw them as rectangles, with one path for each color.
 function drawInk({ strokes, strokeCount }, scale) {
   const data = new DataView(strokes.buffer, strokes.byteOffset, strokeCount * STRIDE.stroke)
   const paths = new Map()
@@ -72,7 +73,7 @@ function drawInk({ strokes, strokeCount }, scale) {
   }
 }
 
-// Four linear half floats, premultiplied, to a CSS color.
+// Changes four premultiplied linear half floats into a CSS color.
 function css(color) {
   const [r, g, b, a] = [0n, 16n, 32n, 48n].map(shift => decodeHalf(Number((color >> shift) & 0xffffn)))
   return `color(srgb-linear ${r / a} ${g / a} ${b / a} / ${a})`
@@ -91,9 +92,9 @@ canvas.parentElement.addEventListener('pointermove', e => {
 })
 canvas.parentElement.addEventListener('pointerleave', () => step(EV.move, 0, -16, -16))
 
-// --- talking to the table ---
+// --- communicate with the table ---
 
-// A place in the module's memory for `size` bytes.
+// Gets `size` bytes in the memory of the module.
 function room(size) {
   if (size > buffer.size) {
     if (buffer.size) blood.blood_free(buffer.at, buffer.size)
@@ -114,19 +115,39 @@ function showSeat() {
   step()
 }
 
-let shown = ''
+let shown = '', last
 async function look() {
   try {
     const game = await (await fetch('api/game')).text()
-    if (game !== shown) show(shown = game)
-    status.textContent = ''
-    checkSeat(JSON.parse(game))
+    if (game !== shown) {
+      show(shown = game)
+      const now = JSON.parse(game)
+      hear(last, now)
+      checkSeat(last = now)
+    }
+    explain(last)
   } catch {
-    status.textContent = 'the table is offline'
+    say('There is no connection to the table.', true)
   }
 }
 
-// Someone may have been asked to leave.
+function say(words, isBad) {
+  status.textContent = words
+  status.classList.toggle('bad', isBad)
+}
+
+// Writes the text below the board: a problem, or how to play with a friend.
+function explain(game) {
+  const { notice, address, white, black } = game
+  if (notice) return say(notice, true)
+  if (seat.role === 'watcher' && !(white && black)) return say('Click "join" to play.', false)
+  if (seat.role !== 'host' || white || black) return say('', false)
+  say(address
+    ? `You play the two sides. To play with a friend, send this link: ${address}`
+    : 'You play the two sides. To play with a friend, start this command: build/royal-blood --public', false)
+}
+
+// The host can remove a player from a seat.
 function checkSeat(game) {
   if (game[seat.role] !== '') return
   take(WATCHER)
@@ -153,7 +174,6 @@ async function sendOrders() {
   await look()
 }
 
-document.getElementById('address').textContent = location.host
 document.fonts.ready.then(() => step())
 showSeat()
 for (;;) {

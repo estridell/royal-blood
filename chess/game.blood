@@ -1,4 +1,4 @@
-/// A game: a position and how it came about.
+/// A game is a position and the moves that made it.
 namespace chess
 
 @derive(Copy, Eq, Show)
@@ -6,7 +6,7 @@ pub enum Status { Playing, Check, Checkmate, Stalemate, Draw }
 
 pub struct Game {
     pub position: Position
-    /// Every move so far, in UCI notation.
+    /// All the moves of the game, in UCI notation.
     pub moves: Vec<str>
     priv seen: Vec<str>
 }

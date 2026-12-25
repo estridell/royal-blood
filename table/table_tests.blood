@@ -4,7 +4,7 @@ priv fn person(name: str) -> Seat { Seat { name: name.clone(), token: name.clone
 
 priv fn is_refused(outcome: Option<()>) -> bool { outcome.is_none() }
 
-test "the host plays both sides of an empty table" {
+test "the host plays the two sides of an empty table" {
     let t = Table.new("host")
     t.play("e2e4", "host")?
     t.play("e7e5", "host")?
@@ -12,7 +12,7 @@ test "the host plays both sides of an empty table" {
     assert is_refused(try t.play("d2d4", "guess"))
 }
 
-test "a seat belongs to whoever took it first" {
+test "a person keeps a seat until its release" {
     let t = Table.new("host")
     t.sit(.White, person("ada"))?
     assert (try t.sit(.White, person("eve"))).is_err()
@@ -23,7 +23,7 @@ test "a seat belongs to whoever took it first" {
     assert t.snapshot().white == ""
 }
 
-test "a plugin replaces a plugin but not a person" {
+test "a plugin can replace a plugin, but not a person" {
     let t = Table.new("host")
     t.offer(["random", "stockfish"])
     t.invite(.Black, "random", "1")?
@@ -34,7 +34,7 @@ test "a plugin replaces a plugin but not a person" {
     assert is_refused(try t.invite(.White, "random", "4"))
 }
 
-test "every change gets a new version" {
+test "each change increases the version" {
     let t = Table.new("host")
     let before = t.snapshot().version
     t.play("e2e4", "host")?
@@ -46,7 +46,7 @@ test "every change gets a new version" {
 test "a game over HTTP" {
     let shared = std.sync.Shared.new_mutex(Table.new("host"))
     defer std.sync.Shared.release_mutex(move shared)
-    provide { std.sys.Random.Fixed, Api.Live(shared), Api.Http.App, http.Call.Loopback } {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, Api.Live(shared), Api.Http.App, http.Call.Loopback } {
         let api = Api.Http.Client { base: "http://table" }
         let ticket = api.sit(Sit { color: "white", name: "ada" })?
         let game = api.play(Play { uci: "e2e4", token: ticket.token.clone() })?
@@ -56,4 +56,47 @@ test "a game over HTTP" {
         assert (try api.invite(Invite { color: "black", name: "x", token: ticket.token.clone() })).is_err()
         assert api.game()? == game
     }
+}
+
+test "a clock starts after the first move and can stop the game" {
+    let t = Table.new("host")
+    t.tick(5000)
+    t.set_clock(60, 2, "host")?
+    t.tick(9000)
+    t.play("e2e4", "host")?
+    t.tick(19000)
+    t.play("e7e5", "host")?
+    assert t.snapshot().clock is .Some(clock) && clock.white == 60000 && clock.black == 52000
+    assert is_refused(try t.set_clock(30, 0, "host"))
+    t.tick(79000)
+    let end = t.snapshot()
+    assert end.status == "timeout" && end.legal.is_empty()
+    assert is_refused(try t.play("d2d4", "host"))
+    let records = t.take_unsaved()
+    assert records.len() == 1 && records[0].result == "0-1"
+    t.restart("host")?
+    assert t.snapshot().clock is .Some(clock) && clock.white == 60000
+}
+
+test "a saved game has the names of its players" {
+    let t = Table.new("host")
+    t.sit(.Black, person("ada"))?
+    for (uci, token) in [("f2f3", "host"), ("e7e5", "ada"), ("g2g4", "host"), ("d8h4", "ada")] { t.play(uci, token)? }
+    t.leave(.Black, "ada")?
+    t.restart("host")?
+    let records = t.take_unsaved()
+    let pgn = records[0].pgn("2026.12.25")
+    assert pgn.contains("[White \"human\"]\n[Black \"ada\"]") && pgn.contains("[Result \"0-1\"]")
+    assert pgn.contains("1. f3 e5 2. g4 Qh4# 0-1\n")
+    assert t.take_unsaved().is_empty()
+}
+
+test "a player can give a reason" {
+    let t = Table.new("host")
+    t.offer(["stockfish"])
+    t.invite(.Black, "stockfish", "1")?
+    t.leave(.Black, "1", "not installed")?
+    assert t.snapshot().notice == "not installed" && t.snapshot().black == ""
+    t.invite(.Black, "stockfish", "2")?
+    assert t.snapshot().notice == ""
 }

@@ -1,27 +1,27 @@
-/// The pieces, printed as a staggered halftone screen of square ink dots.
+/// The pieces. Each piece is a halftone pattern of square dots.
 ///
-/// The look, the light and the screen follow the drum machine on https://blood-lang.org
-/// (`site/Beat.blood` in the Blood repository, MIT; see `LICENSE-blood.txt`).
+/// The style, the light and the pattern are from the drum machine on https://blood-lang.org
+/// (`site/Beat.blood` in the Blood repository, MIT). Refer to `LICENSE-blood.txt`.
 namespace board
 
-/// Frames until a move's ripple has settled.
+/// The number of frames in the animation of a move.
 const REST: u64 = 40
 
 const PITCH: f32 = 1.5
 const COLS: u64 = 32
-/// A canvas draws at most 256 strokes, so a piece is printed in strips of 7 by 32.
+/// The maximum for one canvas is 256 strokes. Thus, each piece has strips of 7 by 32 dots.
 const STRIP_ROWS: u64 = 7
 const STRIPS: u64 = 5
 const STRIP_H: f32 = 10.5
 const PIECE_H: f32 = 52.5
-/// Points from the middle of a piece to its top or bottom.
+/// The distance in points from the center of a piece to its top or bottom.
 const SCALE: f32 = 26.0
 
 @derive(Copy)
 struct Ink { deep: ui.Color, body: ui.Color, high: ui.Color, glow: ui.Color, shine: ui.Color }
 
-/// A turned piece is a list of heights and the radius at each, from the top down.
-/// Heights and radii run from -1 to 1, with y pointing down.
+/// The shape of a round piece is a list of heights and radii, from the top to the bottom.
+/// The values are from -1 to 1. The y axis points down.
 const PAWN: [(f32, f32); 9] = [
     (-0.10, 0.16), (-0.04, 0.33), (0.05, 0.33), (0.10, 0.16), (0.46, 0.24)
     (0.62, 0.42), (0.71, 0.46), (0.75, 0.55), (0.92, 0.57)
@@ -44,7 +44,7 @@ const KING: [(f32, f32); 12] = [
     (-0.03, 0.20), (0.44, 0.27), (0.61, 0.50), (0.71, 0.52), (0.75, 0.64), (0.94, 0.66)
 ]
 
-/// Where the surface at a dot faces, and how far it stands out. `z` is 0 off the piece.
+/// The direction and the height of the surface at a dot. Out of the piece, `z` is 0.
 @derive(Copy)
 struct Facet { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, height: f32 = 0.0 }
 
@@ -68,7 +68,7 @@ priv fn turned(profile: [(f32, f32)], x: f32, y: f32) -> Facet {
     Facet {}
 }
 
-/// A limb from one ball to another.
+/// A solid shape between two balls.
 priv fn limb(x: f32, y: f32, a: (f32, f32, f32), b: (f32, f32, f32)) -> Facet {
     let (ax, ay, ar) = a
     let (bx, by, br) = b
@@ -110,7 +110,7 @@ priv fn facet(kind: chess.Kind, x: f32, y: f32) -> Facet {
             turned(BISHOP, x, y).or(ball(x, y, 0.0, -0.86, 0.09))
         }
         .Queen => {
-            // Four valleys between five points.
+            // There are four gaps between five points.
             let wave = std.f32.abs(std.f32.sin(x * 13.7))
             let crown = if y < -0.74 + 0.20 * wave { Facet {} } else { turned(QUEEN, x, y) }
             crown
@@ -126,7 +126,7 @@ priv fn facet(kind: chess.Kind, x: f32, y: f32) -> Facet {
     }
 }
 
-/// How bright a facet is, and how much of that is a wet highlight.
+/// The brightness of a facet, and the part of it that is a highlight.
 priv fn shade(f: Facet) -> (f32, f32) {
     if f.z <= 0.0 { return (0.0, 0.0) }
     let light = unit((-0.56 * f.x - 0.58 * f.y + 0.59 * f.z + 0.12) / 1.12)
@@ -139,23 +139,23 @@ priv fn shade(f: Facet) -> (f32, f32) {
     (unit(diffuse * 0.92 + rim + spec * 0.45), spec)
 }
 
-/// Fine jitter in 0..1 that hides the bands between two inks.
+/// A small variation from 0 to 1. It hides the edge between two colors.
 priv fn grain(row: u64, col: u64) -> f32 { ((row * 37 + col * 17 + (row & 1) * 5) % 13).to_f32() / 13.0 }
 
-/// What stands on a square, and how long ago it landed there.
+/// The contents of a square, and the number of frames since the last move to it.
 @derive(Copy)
 struct Print { piece: Option<chess.Piece>, is_target: bool, is_near: bool, age: u64 }
 
 priv fn ringing(age: u64) -> f32 { if age >= REST { 0.0 } else { std.f32.exp(-age.to_f32() / 6.5) } }
 
-/// A piece springs up past its size as it lands, then settles.
+/// The size of a piece during the animation of its move.
 priv fn popped(age: u64) -> f32 {
     if age >= REST { return 1.0 }
     let t = age.to_f32()
     1.0 - 0.45 * std.f32.exp(-t / 4.2) * std.f32.cos(t * 0.44)
 }
 
-/// Tells apart any two prints that look different.
+/// A different number for each different image.
 priv fn print_rev(p: Print) -> u64 {
     let piece = if p.piece is .Some(it) { it.kind.rank() * 2 + (if it.color is .White { 1 } else { 2 }) } else { 0u64 }
     1 | (if p.is_target { 2u64 } else { 0 }) | (if p.is_near { 4u64 } else { 0 }) | (p.age << 3) | (piece << 12)
@@ -176,7 +176,7 @@ priv fn print_strip(mut c: ui.canvas.Ctx, p: Print, ink: Ink, ghost: ui.Color, s
             let from_middle = std.f32.sqrt(dx * dx + dy * dy)
             let far = from_middle - ring
             let wave = if hit > 0.02 { hit * unit(1.0 - far * far / 2.3) * 0.5 } else { 0.0 }
-            // A move you can make shows as a faint dot, or a ring around what you'd take.
+            // A dot shows a permitted move. A ring shows a piece that you can capture.
             let mark = if !p.is_target { 0.0 }
                 else if p.piece.is_some() { if std.f32.abs(from_middle - 24.0) < 1.6 { 0.6 } else { 0.0 } }
                 else if from_middle < (if p.is_near { 7.5 } else { 5.0 }) { 0.4 } else { 0.0 }
@@ -192,6 +192,44 @@ priv fn print_strip(mut c: ui.canvas.Ctx, p: Print, ink: Ink, ghost: ui.Color, s
             let half = PITCH * (if spec > 0.65 { 0.49 } else { 0.46 }) * std.f32.sqrt(amount)
             let x = width * 0.5 + dx
             c.line(ui.canvas.Pt.new(x - half, line), ui.canvas.Pt.new(x + half, line), ui.canvas.StrokeStyle { width: half * 2.0, ink: color })
+        }
+    }
+}
+
+const TROPHY_PITCH: f32 = 0.75
+const TROPHY_SCALE: f32 = 8.5
+const TROPHY_W: f32 = 10.0
+const TROPHY_ROWS: u64 = 23
+const TROPHY_H: f32 = 17.25
+
+/// The captured pieces of one kind. They are too small for a halftone, thus they have one color.
+priv fn trophies(mut v: ui.View<Msg>, kind: chess.Kind, count: u64, ink: ui.Color) {
+    let width = TROPHY_W * count.to_f32() + 2.0
+    v.col_rev(kind.name(), count + 1, ui.Box { w: .Fixed(width), h: .Fixed(TROPHY_H) }) { mut v =>
+        v.canvas_static("c", ui.Size { w: width, h: TROPHY_H }) { mut c =>
+            for i in 0..count {
+                trophy(mut c, kind, TROPHY_W * (i.to_f32() + 0.5) + 1.0, ink)
+            }
+        }
+    }
+}
+
+priv fn trophy(mut c: ui.canvas.Ctx, kind: chess.Kind, middle: f32, ink: ui.Color) {
+    for row in 0..TROPHY_ROWS {
+        let line = (row.to_f32() + 0.5) * TROPHY_PITCH
+        let y = (line - TROPHY_H * 0.5) / TROPHY_SCALE
+        // Make one stroke for each continuous part of the row.
+        let start: Option<f32> = .None
+        for col in 0..=30u64 {
+            let x = (col.to_f32() - 15.0) * 0.4
+            let is_ink = col < 30 && facet(kind, x / TROPHY_SCALE, y).z > 0.0
+            if is_ink {
+                if start.is_none() { start = .Some(x - 0.2) }
+            } else if start is .Some(from) {
+                c.line(ui.canvas.Pt.new(middle + from, line), ui.canvas.Pt.new(middle + x - 0.2, line),
+                    ui.canvas.StrokeStyle { width: TROPHY_PITCH, ink })
+                start = .None
+            }
         }
     }
 }

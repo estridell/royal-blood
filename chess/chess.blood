@@ -1,6 +1,6 @@
 /// Positions, legal moves, FEN and UCI notation.
 ///
-/// Squares count from 0 (a1) to 63 (h8), rank by rank.
+/// The square numbers are from 0 (a1) to 63 (h8), one rank after the other.
 namespace chess
 
 const LETTERS: str = "pnbrqk"
@@ -33,11 +33,11 @@ pub struct Move { pub from: u64, pub to: u64, pub promotion: Option<Kind> = .Non
 pub struct Position {
     pub board: [Option<Piece>; 64]
     pub turn: Color
-    /// White king side, white queen side, black king side, black queen side.
+    /// The rights for the white king side, white queen side, black king side and black queen side.
     pub castling: [bool; 4]
-    /// The square a pawn just skipped.
+    /// The square that a pawn moved across in the last move.
     pub en_passant: Option<u64>
-    /// Half-moves since the last capture or pawn move.
+    /// The number of half-moves since the last capture or pawn move.
     pub quiet: u64
     pub number: u64
 }
@@ -46,7 +46,7 @@ pub fn Color.other(c: Color) -> Color { if c is .White { .Black } else { .White 
 
 pub fn Color.name(c: Color) -> str { if c is .White { "white" } else { "black" } }
 
-/// 0 for a pawn, up to 5 for a king.
+/// A number from 0 (pawn) to 5 (king).
 pub fn Kind.rank(k: Kind) -> u64 {
     match k { .Pawn => 0, .Knight => 1, .Bishop => 2, .Rook => 3, .Queen => 4, .King => 5 }
 }
@@ -64,7 +64,7 @@ pub fn Position.start() -> Position {
     Position { board, turn: .White, castling: [true; 4], en_passant: .None, quiet: 0, number: 1 }
 }
 
-/// The square `files` and `ranks` away, unless that is off the board.
+/// The square at a distance of `files` and `ranks`. It is `None` out of the board.
 priv fn step(square: u64, files: i64, ranks: i64) -> Option<u64> {
     let file = (square % 8).to_i64() + files
     let rank = (square / 8).to_i64() + ranks
@@ -83,7 +83,7 @@ priv fn Position.reached(p: Position, square: u64, by: Color, ways: [(i64, i64)]
     false
 }
 
-/// Whether a slider of `kind`, or a queen, sees `square` along `ways`.
+/// Tells if a queen or a piece of `kind` attacks `square` along `ways`.
 priv fn Position.seen(p: Position, square: u64, by: Color, ways: [(i64, i64)], kind: Kind) -> bool {
     for (files, ranks) in ways {
         let at = square
@@ -119,7 +119,7 @@ pub fn Position.in_check(p: Position, color: Color) -> bool {
     p.king(color) is .Some(square) && p.attacked(square, color.other())
 }
 
-/// Plays a move without asking whether it is legal.
+/// The position after a move. This function does not make sure that the move is legal.
 pub fn Position.after(p: Position, m: Move) -> Position {
     let next = p
     let .Some(piece) = p.board[m.from] else { return next }
@@ -129,7 +129,7 @@ pub fn Position.after(p: Position, m: Move) -> Position {
     next.board[m.from] = .None
     next.board[m.to] = .Some(Piece { kind: m.promotion ?? piece.kind, ..piece })
     if is_pawn {
-        // The pawn taken in passing stands beside the start, not on the target.
+        // In a capture en passant, the captured pawn is adjacent to the start square.
         if p.en_passant == .Some(m.to) { next.board[m.from / 8 * 8 + m.to % 8] = .None }
         if m.from + 16 == m.to || m.to + 16 == m.from { next.en_passant = .Some((m.from + m.to) / 2) }
     }
@@ -142,7 +142,7 @@ pub fn Position.after(p: Position, m: Move) -> Position {
             next.board[m.to + 1] = .Some(Piece { kind: .Rook, ..piece })
         }
     }
-    // A king or rook that leaves its corner, or a rook taken there, ends that right.
+    // A move of a king or a rook removes its right to castle. The capture of a rook also does this.
     for (square, first, last) in [(4u64, 0u64, 1u64), (7, 0, 0), (0, 1, 1), (60, 2, 3), (63, 2, 2), (56, 3, 3)] {
         if m.from == square || m.to == square {
             for i in first..=last { next.castling[i] = false }
@@ -153,7 +153,7 @@ pub fn Position.after(p: Position, m: Move) -> Position {
     next
 }
 
-/// Adds a move if it does not leave its own king in check.
+/// Adds a move if its own king is not in check after it.
 priv fn Position.offer(p: Position, m: Move, mut found: Vec<Move>) {
     if !p.after(m).in_check(p.turn) { found.push(m) }
 }
@@ -236,7 +236,7 @@ pub fn Position.legal(p: Position) -> Vec<Move> {
     found
 }
 
-/// Neither side has enough left to mate: at most one knight or bishop.
+/// Tells if no side can win. There is a maximum of one knight or bishop on the board.
 priv fn is_bare(p: Position) -> bool {
     let minor: u64 = 0
     for square in 0..64u64 {

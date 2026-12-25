@@ -1,7 +1,7 @@
-/// Puts the board's files next to the API.
+/// Supplies the files of the board and the API from one server.
 namespace app
 
-/// Answers `/api` with the app it wraps, and everything else from `folder`.
+/// Sends `/api` requests to the inner app. Gets all other paths from `folder`.
 pub layer WithFiles(folder: view std.path.OsPath): http.App needs { http.App, std.sys.Fs } {
     fn handle(mut req: http.Request) -> http.Response {
         let path = std.text.from_utf8_slice(req.path()) ?? "/"

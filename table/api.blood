@@ -1,4 +1,4 @@
-/// The table over HTTP. Everything that plays, the window included, goes through here.
+/// The HTTP API of the table. All players use it, and the board also uses it.
 namespace table
 
 pub const PORT: u16 = 1616
@@ -13,10 +13,13 @@ pub struct Sit { color: str, name: str }
 pub struct Invite { color: str, name: str, token: str }
 
 @derive(std.Json)
-pub struct Leave { color: str, token: str }
+pub struct Leave { color: str, token: str, reason: Option<str> = .None }
 
 @derive(std.Json)
 pub struct Restart { token: str }
+
+@derive(std.Json)
+pub struct SetClock { seconds: u64, increment: u64, token: str }
 
 @derive(std.Json, Eq, Show)
 pub struct Ticket { color: str, token: str }
@@ -24,6 +27,7 @@ pub struct Ticket { color: str, token: str }
 impl http.Status for SeatTaken { fn status(_e: Self) -> u16 { 409 } }
 impl http.Status for NotAllowed { fn status(_e: Self) -> u16 { 403 } }
 impl http.Status for NoSuchOpponent { fn status(_e: Self) -> u16 { 404 } }
+impl http.Status for GameStarted { fn status(_e: Self) -> u16 { 409 } }
 impl http.Status for IllegalMove { fn status(_e: Self) -> u16 { 422 } }
 
 @derive(http.Api)
@@ -51,6 +55,10 @@ pub service Api {
     @http.post(path: "/new")
     @http.body(body)
     fn restart(body: Restart) -> Snapshot fails { NotAllowed }
+
+    @http.post(path: "/clock")
+    @http.body(body)
+    fn set_clock(body: SetClock) -> Snapshot fails { NotAllowed, GameStarted }
 }
 
 priv fn color_or_404(name: str) -> chess.Color fails { std.NotFound } {
@@ -61,11 +69,17 @@ pub fn new_token() -> str needs { std.sys.Random } {
     std.text.to_hex(std.sys.Random.bytes(16) ?? [])
 }
 
-pub layer Api.Live(shared: view Shared<Mutex<Table>>): Api needs { std.sys.Random } {
-    fn game() -> Snapshot { shared.with_mutex { t => t.snapshot() } }
+pub fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+pub layer Api.Live(shared: view Shared<Mutex<Table>>): Api needs { std.sys.Clock, std.sys.Random } {
+    fn game() -> Snapshot {
+        let now = now_ms()
+        shared.with_mutex { mut t => t.tick(now); t.snapshot() }
+    }
 
     fn play(body: Play) -> Snapshot fails { IllegalMove, NotAllowed } {
-        shared.with_mutex({ mut t => t.play(body.uci, body.token)?; t.snapshot() })
+        let now = now_ms()
+        shared.with_mutex({ mut t => t.tick(now); t.play(body.uci, body.token)?; t.snapshot() })
     }
 
     fn sit(body: Sit) -> Ticket fails { SeatTaken, std.NotFound } {
@@ -78,7 +92,7 @@ pub layer Api.Live(shared: view Shared<Mutex<Table>>): Api needs { std.sys.Rando
 
     fn leave(body: Leave) -> Snapshot fails { NotAllowed, std.NotFound } {
         let color = color_or_404(body.color)?
-        shared.with_mutex({ mut t => t.leave(color, body.token)?; t.snapshot() })
+        shared.with_mutex({ mut t => t.leave(color, body.token, body.reason ?? "")?; t.snapshot() })
     }
 
     fn invite(body: Invite) -> Snapshot fails { NotAllowed, SeatTaken, NoSuchOpponent, std.NotFound } {
@@ -93,5 +107,9 @@ pub layer Api.Live(shared: view Shared<Mutex<Table>>): Api needs { std.sys.Rando
 
     fn restart(body: Restart) -> Snapshot fails { NotAllowed } {
         shared.with_mutex({ mut t => t.restart(body.token)?; t.snapshot() })
+    }
+
+    fn set_clock(body: SetClock) -> Snapshot fails { NotAllowed, GameStarted } {
+        shared.with_mutex({ mut t => t.set_clock(body.seconds, body.increment, body.token)?; t.snapshot() })
     }
 }

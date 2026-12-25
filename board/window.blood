@@ -1,11 +1,14 @@
-/// Draws the board, whose turn it is, and who you play.
+/// Draws the board, the two players and the status of the game.
 namespace board
 
 const SQUARE: f32 = 60.0
 const MARGIN: f32 = 24.0
-/// OpenMono's cell is 0.6 em wide.
+/// The width of each OpenMono character is 0.6 em.
 const TEXT: f32 = 11.0
 const CELL: f32 = 6.6
+/// The height of the line for each player.
+const STRIP: f32 = 34.0
+const TROPHIES: [chess.Kind; 5] = [.Pawn, .Knight, .Bishop, .Rook, .Queen]
 const CHOICES: [chess.Kind; 4] = [.Queen, .Rook, .Bishop, .Knight]
 const FILES: [str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
 
@@ -52,7 +55,7 @@ priv fn rule(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
     v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink) }) })
 }
 
-/// A small framed button around `face`.
+/// A small button with a frame. `face` draws the contents.
 priv fn button(mut v: ui.View<Msg>, name: str, width: f32, p: Look, msg: Msg, face: (mut ui.View<Msg>) -> ()) {
     v.stack(name, ui.Box { w: .Fixed(width), h: .Fixed(28.0) }) { mut v =>
         let frame = v.style(ui.Style {
@@ -67,7 +70,7 @@ priv fn button(mut v: ui.View<Msg>, name: str, width: f32, p: Look, msg: Msg, fa
     }
 }
 
-/// A word you can choose, underlined when chosen.
+/// A word that the user can select. The selected word has a line below it.
 priv fn tab(mut v: ui.View<Msg>, name: str, is_chosen: bool, p: Look, msg: Msg) {
     v.stack(name, ui.Box { w: .Fixed(text_width(name)), h: .Fixed(28.0) }) { mut v =>
         let is_near = v.is_hovered(v.scope_id().child("b"))
@@ -146,7 +149,7 @@ priv fn board(mut v: ui.View<Msg>, s: State, p: Look) {
     }
 }
 
-/// The red army is black to the rules, but nobody looking at it would say so.
+/// In the rules, the red pieces are Black. On the screen, use the word "red".
 priv fn army(color: chess.Color) -> str { if color is .White { "white" } else { "red" } }
 
 priv fn headline(s: State) -> str {
@@ -156,18 +159,64 @@ priv fn headline(s: State) -> str {
         "checkmate" => "checkmate, ${army(turn.other())} wins"
         "stalemate" => "stalemate"
         "draw" => "draw"
+        "timeout" => "time is up, ${army(turn.other())} wins"
         "check" => "${army(turn)} is in check"
         _ => "${army(turn)} to move"
     }
 }
 
-/// Who plays the far side: a person, or one of the plugins.
+/// The available opponents: a friend, or one of the plugins.
 priv fn rivals(mut v: ui.View<Msg>, s: State, game: Game, p: Look) {
-    let rival = if s.is_flipped { game.white.clone() } else { game.black.clone() }
-    let is_plugin = game.opponents.contains(rival)
-    tab(mut v, if rival.is_empty() || is_plugin { "human" } else { rival }, !is_plugin, p, .Dismiss)
+    let rival = game.name(s.far_side())
+    tab(mut v, "friend", !game.opponents.contains(rival), p, .Dismiss)
     for i in 0..game.opponents.len() {
         tab(mut v, game.opponents[i], game.opponents[i] == rival, p, .Invite(i))
+    }
+}
+
+priv fn Game.name(g: Game, color: chess.Color) -> str { if color is .White { g.white.clone() } else { g.black.clone() } }
+
+/// Rounds up. Thus, 0:00 shows only when there is no more time.
+priv fn time_text(ms: u64) -> str {
+    let seconds = (ms + 999) / 1000
+    "${seconds / 60}:${seconds % 60 / 10}${seconds % 10}"
+}
+
+priv fn clock(mut v: ui.View<Msg>, s: State, game: Game, color: chess.Color, p: Look) {
+    let is_offer = s.role == .Host && game.moves.is_empty() && color != s.far_side()
+    let words = "no clock"
+    let ink = p.dim
+    if game.clock is .Some(clock) {
+        let left = if color is .White { clock.white } else { clock.black }
+        words = time_text(left)
+        if is_offer && clock.increment > 0 { words.push(" +${clock.increment}") }
+        ink = if left < 20_000 { p.red } else if s.position.turn == color { p.text } else { p.dim }
+    } else if !is_offer { return }
+    if !is_offer { text(mut v, "clock", words, ink); return }
+    button(mut v, "clock", text_width(words) + 16.0, p, .Clock) { mut v => text(mut v, "t", words, p.text) }
+}
+
+/// The name, the captured pieces, the material advantage and the clock of one player.
+priv fn player(mut v: ui.View<Msg>, key: str, s: State, color: chess.Color, p: Look) {
+    v.row(key, ui.Box { h: .Fixed(STRIP), align: .Center, gap: 10.0, pad: ui.Insets { left: MARGIN, right: MARGIN } }) { mut v =>
+        let .Some(game) = s.game else { return }
+        let name = game.name(color)
+        let is_shared = s.role == .Host && game.white.is_empty() && game.black.is_empty()
+        let shown = if is_shared && color == s.far_side() { "you or a friend" }
+            else if s.plays(color) { "you" }
+            else if name.is_empty() { "host" }
+            else { "${name[0..std.text.floor_char_boundary(name, std.num.min(name.len(), 14))]}" }
+        text(mut v, "name", shown, if color is .White { p.text } else { p.red })
+        let ink = if color is .White { p.red } else { p.bone.body }
+        let side: u64 = if color is .White { 6 } else { 0 }
+        for i in 0..5u64 {
+            let count = s.taken[side + i]
+            if count > 0 { trophies(mut v, TROPHIES[i], count, ink) }
+        }
+        let lead = if color is .White { s.position.lead() } else { -s.position.lead() }
+        if lead > 0 { text(mut v, "lead", "+$lead", p.dim) }
+        v.space()
+        clock(mut v, s, game, color, p)
     }
 }
 
@@ -186,7 +235,7 @@ priv fn footer(mut v: ui.View<Msg>, s: State, p: Look) {
             match s.role {
                 .Host => rivals(mut v, s, game, p)
                 .Watcher => if game.white.is_empty() || game.black.is_empty() {
-                    button(mut v, "sit down", 72.0, p, .Sit) { mut v => text(mut v, "t", "sit down", p.red) }
+                    button(mut v, "join", 42.0, p, .Sit) { mut v => text(mut v, "t", "join", p.red) }
                 }
                 .White | .Black => button(mut v, "leave", 52.0, p, .Leave) { mut v => text(mut v, "t", "leave", p.text) }
             }
@@ -198,9 +247,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let p = look()
     v.key(NEWS, ui.Mods {}, .News)
     v.col("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(p.page) }) }) { mut v =>
-        v.col("middle", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { top: 12.0 } }) { mut v =>
-            board(mut v, s, p)
-        }
+        player(mut v, "far", s, s.far_side(), p)
+        board(mut v, s, p)
+        player(mut v, "near", s, s.far_side().other(), p)
         rule(mut v, "bottom", p.soft_line)
         footer(mut v, s, p)
     }

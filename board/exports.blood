@@ -1,5 +1,5 @@
-/// What the page can call. `ui.web`'s JavaScript drives everything named `*_surface*`;
-/// `web/main.js` drives the last three.
+/// The functions that the page can call. The JavaScript of `ui.web` calls the `*_surface*`
+/// functions. `web/main.js` calls the last three functions.
 namespace board
 
 struct App {
@@ -133,7 +133,7 @@ pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 
     app.surface.copy_surfaces(mut out[0..len])
 }
 
-/// Hands over the table's latest answer, as JSON. It shows once the page presses `NEWS`.
+/// Supplies the last game from the table as JSON. The board shows it after the `NEWS` key.
 @export("show_game")
 pub fn show_game(handle: u64, json: [u8]) -> bool {
     let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
@@ -144,7 +144,7 @@ pub fn show_game(handle: u64, json: [u8]) -> bool {
     app.state.news.is_some()
 }
 
-/// Who is looking: 0 a watcher, 1 the host, 2 the white player, 3 the black player.
+/// The type of user: 0 is a watcher, 1 is the host, 2 is White and 3 is Black.
 @export("set_role")
 pub fn set_role(handle: u64, role: u32) -> bool {
     let .Some(app) = std.hot.try_box_take<App>(handle) else { return false }
@@ -155,7 +155,7 @@ pub fn set_role(handle: u64, role: u32) -> bool {
     true
 }
 
-/// Moves waiting orders into `out` and returns their length, or 0 if there are none.
+/// Moves the orders into `out` and returns their length. The length is 0 if there are no orders.
 @export("take_order")
 pub fn take_order(handle: u64, mut out: [u8]) -> u32 {
     let .Some(app) = std.hot.try_box_take<App>(handle) else { return 0 }

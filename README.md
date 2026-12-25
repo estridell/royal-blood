@@ -2,69 +2,89 @@
 
 # royal blood
 
-Chess in [Blood](https://blood-lang.org). Play a friend, Stockfish, or your coding agent.
+A chess game in [Blood](https://blood-lang.org). Play with a friend, Stockfish or your coding agent.
 
-<img src="assets/board.png" width="550" alt="A chess board with halftone pieces in red and bone, red's king in check">
+<img src="assets/board.png" width="550" alt="A chess board with red pieces and white pieces. The red king is in check.">
 
-## Play
+## Start a game
 
-[Install Blood](https://github.com/anomalyco/blood#get-started), then:
+1. [Install Blood](https://github.com/anomalyco/blood#get-started).
+2. Make the program: `./build.sh`
+3. Start the program: `build/royal-blood`
+4. Open the `play:` link that the program prints.
 
-```sh
-./build.sh
-build/royal-blood
-```
+The user of the `play:` link is the host. The host plays for each empty seat. Thus, you can play the two sides at the start.
 
-Open the `play:` link it prints. That link makes you the host: you play every empty seat, so you can start with both sides. Pick an opponent at the bottom right.
+- To select an opponent, click its name below the board.
+- To select a clock, click *no clock* before the first move.
+- To set the sound to off or on, push M.
 
-| Opponent | How |
+| Opponent | Procedure |
 | --- | --- |
-| A friend | Run with `--public` and send them the `invite:` link. They press *sit down*. |
-| Stockfish | Put `stockfish` on your `PATH`, or its path in `STOCKFISH`. `STOCKFISH_ELO` and `STOCKFISH_MS` make it kinder. |
-| Your agent | `claude mcp add royal-blood -- "$PWD/build/royal-blood-mcp"`, then ask it to sit down as black. Any MCP client works. |
-| `random` | Needs `curl` and `jq`. |
+| A friend | Start the program with `--public`. Send the `invite:` link to your friend. Your friend clicks *join*. |
+| Stockfish | Install Stockfish. If it is not on your `PATH`, set `STOCKFISH` to its path. To decrease its strength, set `STOCKFISH_ELO` or `STOCKFISH_MS`. |
+| Your agent | Run `claude mcp add royal-blood -- "$PWD/build/royal-blood-mcp"`. Then tell your agent to play as black. You can also use other MCP clients. |
+| `random` | Install `curl` and `jq`. |
 
-Keep the `play:` link to yourself, since it carries the host's token. The table speaks plain HTTP, so put a TLS proxy in front of it on the open internet.
+> [!CAUTION]
+> Do not send the `play:` link to other persons. It contains the token of the host.
+>
+> The table uses HTTP without encryption. Before you connect it to the internet, install a TLS proxy.
 
-## Write an opponent
+## Saved games
 
-An opponent is any executable in `build/plugins`. Drop one in and it shows up on the board, with no rebuild or restart. It gets three variables:
+The program saves each game as a PGN file. The folder is `~/.local/share/royal-blood/games`. To use a different folder, use `--games FOLDER`.
 
-| Variable | |
+To analyze a game with Stockfish, paste the file into [Lichess](https://lichess.org/paste).
+
+## Make an opponent
+
+An opponent is an executable file in `build/plugins`. Put your file in this folder, and the board shows its name. It is not necessary to compile or start the program again.
+
+The table gives these variables to the opponent:
+
+| Variable | Contents |
 | --- | --- |
-| `ROYAL_BLOOD_URL` | where the table is |
+| `ROYAL_BLOOD_URL` | The address of the table |
 | `ROYAL_BLOOD_COLOR` | `white` or `black` |
-| `ROYAL_BLOOD_TOKEN` | proof that the seat is yours |
+| `ROYAL_BLOOD_TOKEN` | The token of the seat |
 
-Poll the game, and post a move when it's your turn. [`plugins/random`](plugins/random) does it in a few lines of shell. The table stops the program when it loses its seat.
+The opponent must do these steps:
+
+1. Get the game again and again, until it is your turn.
+2. Send a move.
+3. If you cannot play, send a `reason` to `/api/leave`. The board shows the reason.
+
+The table stops the opponent when it loses its seat. For an example, refer to [`plugins/random`](plugins/random).
 
 ## API
 
-Everything, the board included, goes through the same HTTP API on port 1616.
+All players and the board use the same HTTP API. The default port is 1616.
 
-| Request | Body | |
+| Request | Body | Function |
 | --- | --- | --- |
-| `GET /api/game` | | position, legal moves, seats, opponents |
-| `POST /api/sit` | `color`, `name` | take a free seat and get its `token` |
-| `POST /api/move` | `uci`, `token` | play a move, such as `e2e4` or `e7e8q` |
-| `POST /api/leave` | `color`, `token` | give up a seat |
-| `POST /api/invite` | `color`, `name`, `token` | seat a plugin (host only) |
-| `POST /api/new` | `token` | start over |
+| `GET /api/game` | | Get the position, the legal moves, the seats, the clock and the opponents |
+| `POST /api/sit` | `color`, `name` | Get an empty seat and its `token` |
+| `POST /api/move` | `uci`, `token` | Play a move, such as `e2e4` or `e7e8q` |
+| `POST /api/leave` | `color`, `token`, `reason` (optional) | Release a seat |
+| `POST /api/invite` | `color`, `name`, `token` | Give a seat to a plugin (host only) |
+| `POST /api/clock` | `seconds`, `increment`, `token` | Set the clock before the first move (host only). For no clock, set `seconds` to 0. |
+| `POST /api/new` | `token` | Start a new game |
 
-The red pieces are `black` here.
+In the API, the color of the red pieces is `black`.
 
-## Layout
+## Folders
 
-| | |
+| Folder | Contents |
 | --- | --- |
-| [`chess`](chess) | the rules |
-| [`table`](table) | one game, its seats, the API, and the plugin runner |
-| [`board`](board) | the board, compiled to WebAssembly |
-| [`app`](app) | the `royal-blood` program |
-| [`plugins`](plugins) | the opponents, and the MCP server |
+| [`chess`](chess) | The rules |
+| [`table`](table) | The game, the seats, the clock, the API, the saved games and the plugin control |
+| [`board`](board) | The board, which is a WebAssembly module |
+| [`app`](app) | The `royal-blood` program |
+| [`plugins`](plugins) | The opponents and the MCP server |
 
-`blood test` runs the tests.
+To do the tests, run `blood test`.
 
 ## Credits
 
-The look follows [blood-lang.org](https://blood-lang.org), and the halftone shading is adapted from its drum machine ([MIT](board/LICENSE-blood.txt), © Anomaly). The typeface is OpenMono ([OFL](board/web/fonts/OpenMono-OFL.txt)). The code here is [MITNC](LICENSE).
+The style is from [blood-lang.org](https://blood-lang.org). The halftone code is from its drum machine ([MIT](board/LICENSE-blood.txt), © Anomaly). The font is OpenMono ([OFL](board/web/fonts/OpenMono-OFL.txt)). The license of this code is [MITNC](LICENSE).

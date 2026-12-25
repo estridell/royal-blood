@@ -1,4 +1,4 @@
-/// The rules of chess. No I/O, no dependencies.
+/// The rules of chess. This package has no I/O and no dependencies.
 Package {
     name: "chess"
     caps: []

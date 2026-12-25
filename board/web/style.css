@@ -16,9 +16,9 @@ body {
   font: 11px/1.5 OpenMono, monospace;
 }
 
-/* The board is drawn at 528 by 564 points and scaled to fit. */
+/* The size of the board is 528 by 616 points. The page changes the scale to fit the window. */
 main {
-  --width: min(100vw - 24px, (100vh - 96px) * 528 / 601, 792px);
+  --width: min(100vw - 24px, (100vh - 60px) * 528 / 616, 792px);
   width: var(--width);
   border-radius: 6px;
   overflow: clip;
@@ -26,28 +26,11 @@ main {
   box-shadow: 0 0 0 1px #23211e, 0 20px 44px -16px #000d;
 }
 
-header {
-  height: 36px;
-  display: grid;
-  place-content: center;
-  background: #131211;
-  border-bottom: 1px solid #23211e;
-}
-
-#address {
-  min-width: 260px;
-  padding: 2px 12px;
-  text-align: center;
-  background: #0c0c0c;
-  border: 1px solid #1a1816;
-  border-radius: 4px;
-}
-
-#surface { position: relative; aspect-ratio: 528 / 564; }
+#surface { position: relative; aspect-ratio: 528 / 616; }
 #ink { width: 100%; height: 100%; display: block; }
 
-/* Real buttons over the ink, so keyboards and screen readers can play too. */
-#access { position: absolute; top: 0; left: 0; width: 528px; height: 564px; transform-origin: 0 0; }
+/* These buttons are above the canvas. Thus, keyboards and screen readers can also use the board. */
+#access { position: absolute; top: 0; left: 0; width: 528px; height: 616px; transform-origin: 0 0; }
 #access button {
   position: absolute;
   top: 0;
@@ -61,4 +44,5 @@ header {
 }
 #access button:focus-visible { outline: 1.5px solid #e0213c; outline-offset: -3px; }
 
-#status { height: 1.5em; margin: 12px 0 0; color: #e0213c; }
+#status { min-height: 1.5em; margin: 12px 24px 0; text-align: center; }
+#status.bad { color: #e0213c; }

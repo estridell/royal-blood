@@ -1,11 +1,19 @@
-/// For players written in Blood: wait for your turn, pick a move, repeat.
+/// Functions for players that are written in Blood.
 namespace table
 
 const POLL: std.time.Duration = std.time.Duration { ns: 200_000_000 }
 
-/// Plays the seat described by the environment a plugin is started with. `choose` gets the game
-/// whenever it is this side's turn, and returns a move in UCI notation, or `None` to stop.
-/// Ends with the table.
+/// Releases the seat and shows the reason to all users.
+pub fn give_up(reason: str) needs { http.Call, std.sys.Env } {
+    let api = Api.Http.Client { base: std.sys.Env.var("ROYAL_BLOOD_URL") ?? "http://127.0.0.1:$PORT" }
+    let color = std.sys.Env.var("ROYAL_BLOOD_COLOR") ?? ""
+    let token = std.sys.Env.var("ROYAL_BLOOD_TOKEN") ?? ""
+    let _ = try api.leave(Leave { color, token, reason: .Some(reason.clone()) })
+}
+
+/// Plays the seat that the environment variables of the plugin give. On each turn of this side,
+/// `choose` gets the game and returns a move in UCI notation. It returns `None` to stop.
+/// This function also stops when the table stops.
 pub fn play_seat(
     choose: Snapshot -> Option<str>,
 ) needs { http.Call, std.sys.Env, std.tasks.Tasks } fails { http.ClientError } {
