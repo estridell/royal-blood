@@ -15,9 +15,12 @@ pub struct NoSuchOpponent {}
 /// The game started. Thus, a change of the clock is not permitted.
 @derive(Copy)
 pub struct GameStarted {}
-/// A player can resign only between the first move and the end of the game.
+/// A player can resign, or request a draw, only between the first move and the end of the game.
 @derive(Copy)
 pub struct NotInPlay {}
+/// A player can request a draw one time. Then it must play a move before the next request.
+@derive(Copy)
+pub struct AlreadyAsked {}
 
 @derive(std.Json, Copy, Eq, Show)
 pub struct Clock {
@@ -50,6 +53,10 @@ pub struct Snapshot {
     status: str
     /// `white` or `black`. It is empty if no side won.
     winner: str
+    /// The side that requests a draw: `white` or `black`. It is empty if there is no request.
+    draw: str
+    /// The sides that must play a move before they can request a draw again.
+    asked: Vec<str>
     /// The sides that are ready to start: `white`, `black`, or the two sides.
     ready: Vec<str>
     /// The moves of the game, and the legal moves now, in UCI notation.
@@ -95,6 +102,11 @@ pub struct Table {
     priv is_out_of_time: bool = false
     /// The side that resigned.
     priv resigned: Option<chess.Color> = .None
+    /// The side that requests a draw. If the other side accepts it, the game is a draw.
+    priv draw: Option<chess.Color> = .None
+    priv is_agreed: bool = false
+    /// The sides that requested a draw after their last move.
+    priv asked: [bool; 2] = [false, false]
     /// The number of this game, and the names of its players.
     priv number: u64 = 1
     priv players: [str; 2] = [NOBODY, NOBODY]
@@ -123,13 +135,14 @@ pub fn Table.name(t: Table, color: chess.Color) -> str {
 }
 
 priv fn Table.is_over(t: Table) -> bool {
-    t.is_out_of_time || t.resigned.is_some() || t.game.status().is_over()
+    t.is_out_of_time || t.is_agreed || t.resigned.is_some() || t.game.status().is_over()
 }
 
 /// If a side has no more time, it loses. But if the other side cannot win, the game is a draw.
 priv fn Table.status(t: Table) -> str {
     if !t.is_started { return "waiting" }
     if t.resigned.is_some() { return "resigned" }
+    if t.is_agreed { return "draw" }
     if !t.is_out_of_time { return t.game.status().name() }
     let p = t.game.position
     if p.is_alone(p.turn.other()) { "draw" } else { "timeout" }
@@ -208,8 +221,10 @@ pub fn Table.take_unsaved(mut t: Table) -> Vec<Record> { std.mem.take(mut t.unsa
 pub fn Table.snapshot(t: Table) -> Snapshot {
     let legal: Vec<str> = []
     let ready: Vec<str> = []
+    let asked: Vec<str> = []
     for color in [chess.Color.White, chess.Color.Black] {
         if t.is_ready(color) { ready.push(color.name()) }
+        if t.asked[index(color)] { asked.push(color.name()) }
     }
     if t.is_started && !t.is_over() {
         for m in t.game.position.legal() { legal.push(m.uci()) }
@@ -220,6 +235,8 @@ pub fn Table.snapshot(t: Table) -> Snapshot {
         turn: t.game.position.turn.name()
         status: t.status()
         winner: if t.winner() is .Some(color) { color.name() } else { "" }
+        draw: if t.draw is .Some(color) && !t.is_over() { color.name() } else { "" }
+        asked
         ready
         moves: t.game.moves.clone()
         legal
@@ -256,6 +273,9 @@ pub fn Table.play(mut t: Table, uci: str, token: str) fails { IllegalMove, NotAl
         if turn is .White { clock.white += bonus } else { clock.black += bonus }
         t.clock = .Some(clock)
     }
+    // A move refuses the request of the other side.
+    if t.draw == .Some(turn.other()) { t.draw = .None }
+    t.asked[index(turn)] = false
     t.notice = ""
     t.version += 1
     t.keep()
@@ -305,6 +325,27 @@ pub fn Table.resign(mut t: Table, token: str) fails { NotAllowed, NotInPlay } {
     t.keep()
 }
 
+/// Requests a draw. If the other side requested a draw, this accepts it, and the game stops.
+pub fn Table.request_draw(mut t: Table, token: str) fails { NotAllowed, NotInPlay, AlreadyAsked } {
+    let color = t.side_of(token)?
+    if t.game.moves.is_empty() || t.is_over() { fail NotInPlay {} }
+    if t.draw == .Some(color) { return }
+    t.is_agreed = t.draw.is_some()
+    if t.asked[index(color)] && !t.is_agreed { fail AlreadyAsked {} }
+    t.asked[index(color)] = true
+    t.draw = .Some(color)
+    t.version += 1
+    if t.is_agreed { t.keep() }
+}
+
+/// Removes the request for a draw. One side can refuse it, and the other side can cancel it.
+pub fn Table.refuse_draw(mut t: Table, token: str) fails { NotAllowed } {
+    let _ = t.side_of(token)?
+    if t.draw.is_none() || t.is_over() { return }
+    t.draw = .None
+    t.version += 1
+}
+
 /// Makes a player the opponent of the host. Returns its side.
 pub fn Table.sit(mut t: Table, move seat: Seat) -> chess.Color fails { SeatTaken } {
     if t.rival.is_some() || t.is_in_play() { fail SeatTaken {} }
@@ -348,6 +389,9 @@ priv fn Table.reset(mut t: Table) {
     t.ready = [false, false]
     t.is_out_of_time = false
     t.resigned = .None
+    t.draw = .None
+    t.is_agreed = false
+    t.asked = [false, false]
     if t.clock is .Some(clock) {
         t.clock = .Some(Clock { white: clock.seconds * 1000, black: clock.seconds * 1000, ..clock })
     }

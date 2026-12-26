@@ -150,6 +150,50 @@ test "a player can resign during the game" {
     assert t.snapshot().status == "waiting" && t.snapshot().winner == ""
 }
 
+test "a game is a draw if the two sides agree" {
+    let t = started()?
+    assert is_refused(try t.request_draw("host"))
+    t.play("e2e4", "host")?
+    assert is_refused(try t.request_draw("guess"))
+    t.request_draw("host")?
+    t.request_draw("host")?
+    assert t.snapshot().draw == "white" && t.snapshot().status == "playing"
+    t.request_draw("ada")?
+    let end = t.snapshot()
+    assert end.status == "draw" && end.winner == "" && end.draw == "" && end.legal.is_empty()
+    assert is_refused(try t.play("e7e5", "ada")) && is_refused(try t.resign("ada"))
+    assert t.take_unsaved()[0].result == "1/2-1/2"
+    t.restart("host")?
+    t.set_ready("host")?
+    t.set_ready("ada")?
+    assert t.snapshot().status == "playing" && t.snapshot().draw == ""
+}
+
+test "a player can refuse a draw" {
+    let t = started()?
+    t.play("e2e4", "host")?
+    t.request_draw("host")?
+    assert is_refused(try t.refuse_draw("guess"))
+    t.refuse_draw("ada")?
+    assert t.snapshot().draw == ""
+    // A side can request a draw one time for each of its moves.
+    assert t.snapshot().asked == ["white"] && is_refused(try t.request_draw("host"))
+    // A move refuses the request of the other side, but not the request of the same side.
+    t.request_draw("ada")?
+    t.play("e7e5", "ada")?
+    assert t.snapshot().draw == "black"
+    t.play("d2d4", "host")?
+    assert t.snapshot().draw == "" && t.snapshot().status == "playing"
+    // Ada played a move after the last request. Thus, Ada can request a draw again.
+    t.request_draw("ada")?
+    t.refuse_draw("ada")?
+    assert t.snapshot().asked == ["black"] && is_refused(try t.request_draw("ada"))
+    // A side that cannot request a draw can accept one.
+    t.request_draw("host")?
+    t.request_draw("ada")?
+    assert t.snapshot().status == "draw"
+}
+
 test "the game starts when the two sides are ready" {
     let t = Table.new("host")
     assert is_refused(try t.play("e2e4", "host")) && t.snapshot().legal.is_empty()

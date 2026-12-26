@@ -27,6 +27,8 @@ pub struct Game {
     fen: str
     status: str
     winner: str
+    draw: str
+    asked: Vec<str>
     ready: Vec<str>
     host: str
     moves: Vec<str>
@@ -63,6 +65,10 @@ pub enum Msg {
     AskResign
     Resign
     Continue
+    /// Request a draw, or accept the request of the other player.
+    Draw
+    /// Refuse the request for a draw, or cancel it.
+    Refuse
     /// Show the position after this number of moves.
     Show(u64)
     First
@@ -135,9 +141,14 @@ fn State.must_confirm(s: State, game: Game) -> bool {
     (s.plays(.White) && !game.ready.contains("white")) || (s.plays(.Black) && !game.ready.contains("black"))
 }
 
-/// Tells if this user can resign.
-fn State.can_resign(s: State) -> bool {
+/// Tells if this user can resign or request a draw.
+fn State.can_stop(s: State) -> bool {
     s.role != .Watcher && s.game is .Some(game) && !game.moves.is_empty() && !game.legal.is_empty()
+}
+
+/// Tells if this user requested a draw after their last move.
+fn State.has_asked(s: State, game: Game) -> bool {
+    (s.plays(.White) && game.asked.contains("white")) || (s.plays(.Black) && game.asked.contains("black"))
 }
 
 fn State.is_target(s: State, square: u64) -> bool {
@@ -390,6 +401,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.is_resigning = false
             s.orders.push("resign {}\n")
         }
+        .Draw => if s.game is .Some(game) && (game.draw != "" || !s.has_asked(game)) { s.orders.push("draw {}\n") }
+        .Refuse => s.orders.push("refuse {}\n")
         .Show(at) => s.jump(at)
         .First => s.jump(0)
         .Back => if s.at > 0 { s.jump(s.at - 1) }

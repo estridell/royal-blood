@@ -1,4 +1,4 @@
-/// An MCP server with five tools: `sit`, `look`, `move`, `resign` and `leave`.
+/// An MCP server with seven tools: `sit`, `look`, `move`, `draw`, `refuse`, `resign` and `leave`.
 ///
 /// `ROYAL_BLOOD_URL` is the address of the table (default: http://127.0.0.1:1616).
 namespace mcp_player
@@ -80,6 +80,15 @@ pub fn describe(game: table.Snapshot, color: str) -> str {
         out.push("\nyour pieces under attack:${threats(p, mine)}")
         out.push("\ntheir pieces under attack:${threats(p, mine.other())}")
     }
+    if game.draw != "" {
+        out.push(if game.draw == color {
+            "\nYou requested a draw. The other player can accept it. A move of the other player refuses it."
+        } else if color == "" { "\n${game.draw} requests a draw." } else {
+            "\nThe other player requests a draw. To accept it, use `draw`. To refuse it, use `refuse` or play a move."
+        })
+    } else if game.asked.contains(color) && game.legal.len() > 0 {
+        out.push("\nThere is no draw. You can request a draw again after your next move.")
+    }
     if game.turn == color { out.push("\nyour legal moves: ${std.text.join(game.legal, " ")}") }
     out
 }
@@ -92,7 +101,8 @@ priv fn Player.confirm(p: Player) -> bool needs { http.Call } fails { http.Clien
     }
 }
 
-/// Tells the table that this player is ready. Waits for the turn of this player or the end of the game. Then describes the board.
+/// Tells the table that this player is ready. Waits for the turn of this player, a request for a draw
+/// or the end of the game. Then describes the board.
 priv fn Player.look(mut p: Player) -> str needs { http.Call, std.tasks.Tasks } fails { http.ClientError } {
     for _ in 0..NAPS {
         let game = p.api.game()?
@@ -102,7 +112,9 @@ priv fn Player.look(mut p: Player) -> str needs { http.Call, std.tasks.Tasks } f
             if !game.ready.contains(p.color) && !p.confirm()? {
                 return "You do not have a seat, or the game started. Use `look` again. If you have no seat, use `sit`."
             }
-        } else if p.color == "" || game.turn == p.color || game.legal.is_empty() { return describe(game, p.color) }
+        } else if p.color == "" || game.turn == p.color || game.legal.is_empty() || !(game.draw == "" || game.draw == p.color) {
+            return describe(game, p.color)
+        }
         if (try std.tasks.sleep(NAP)).is_err() { break }
     }
     "${describe(p.api.game()?, p.color)}\nThe other player is not ready or did not move. Use `look` again."
@@ -124,6 +136,14 @@ priv fn Player.resign(p: Player) -> str needs { http.Call } fails { http.ClientE
     describe(p.api.resign(table.Resign { token: p.token.clone() })?, p.color)
 }
 
+priv fn Player.draw(p: Player) -> str needs { http.Call } fails { http.ClientError } {
+    describe(p.api.draw(table.Draw { token: p.token.clone() })?, p.color)
+}
+
+priv fn Player.refuse(p: Player) -> str needs { http.Call } fails { http.ClientError } {
+    describe(p.api.refuse(table.Refuse { token: p.token.clone() })?, p.color)
+}
+
 priv fn Player.leave(mut p: Player) -> str needs { http.Call } fails { http.ClientError } {
     p.api.leave(table.Leave { token: p.token.clone() })?
     p.color = ""
@@ -137,6 +157,8 @@ priv fn answer(
     let said: Option<str> = match call.name {
         "sit" => if (try call.decode<SitInput>()) is .Ok(input) { try p.sit(input.name ?? NAME) } else { .None }
         "move" => if (try call.decode<MoveInput>()) is .Ok(input) { try p.play(input.uci) } else { .None }
+        "draw" => try p.draw()
+        "refuse" => try p.refuse()
         "resign" => try p.resign()
         "leave" => try p.leave()
         _ => try p.look()
@@ -145,6 +167,8 @@ priv fn answer(
     mcp.Tool.Result.error(match call.name {
         "sit" => "The seat is not empty, or there is no table."
         "move" => "The table did not accept the move. Use `look` to see the turn and the legal moves."
+        "draw" => "You can request a draw only during a game in which you have a seat, and one time for each of your moves."
+        "refuse" => "You do not have a seat."
         "resign" => "You can resign only during a game in which you have a seat."
         _ => "There is no table."
     })
@@ -162,6 +186,8 @@ pub fn main() -> u8 {
                 mcp.Tool.new("sit", "Join the game at the chess table. The host selects your side. Then wait for your turn.", mcp.Schema.parse(SIT_INPUT)?)
                 mcp.Tool.new("look", "Wait for your turn. Then see the board and your legal moves.", mcp.Schema.parse(NO_INPUT)?)
                 mcp.Tool.new("move", "Play a move. Then wait for the move of the other player.", mcp.Schema.parse(MOVE_INPUT)?)
+                mcp.Tool.new("draw", "Request a draw, one time for each of your moves. If the other player requested a draw, accept it. Then the game stops.", mcp.Schema.parse(NO_INPUT)?)
+                mcp.Tool.new("refuse", "Refuse the request of the other player for a draw, or cancel your request.", mcp.Schema.parse(NO_INPUT)?)
                 mcp.Tool.new("resign", "Stop the game. The other player wins.", mcp.Schema.parse(NO_INPUT)?)
                 mcp.Tool.new("leave", "Release your seat.", mcp.Schema.parse(NO_INPUT)?)
             ])?

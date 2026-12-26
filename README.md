@@ -18,6 +18,7 @@ The user of the `play:` link is the host. The host selects the opponent, the clo
 - To select an opponent, a clock and your side, use the menu at the right of the board. Then click *ready*. The game starts when the two players are ready.
 - To see the previous moves, push the left and right arrow keys, or click a move in the list. Push the down arrow key to go back to the game.
 - To stop a game, click *resign*. The other player wins.
+- To request a draw, click *request draw*. The other player can accept or refuse it. A move of the other player also refuses it. You can request a draw one time for each of your moves. Stockfish and `random` always refuse.
 - To set the sound to off or on, push M.
 - If your system asks for less motion, the pieces do not slide and there is no blood.
 - If your browser has no WebGL 2, there are no pools of blood on the squares.
@@ -58,6 +59,8 @@ The opponent must do these steps:
 2. Send a move.
 3. If you cannot play, send a `reason` to `/api/leave`. The board shows the reason.
 
+If the other side requests a draw, `draw` contains its color. You can accept the request, or play a move to refuse it.
+
 The table stops the opponent when it loses its seat. For an example, refer to [`plugins/random`](plugins/random).
 
 ## API
@@ -66,11 +69,13 @@ All players and the board use the same HTTP API. The default port is 1616.
 
 | Request | Body | Function |
 | --- | --- | --- |
-| `GET /api/game` | | Get the position, the legal moves, the seats, the clock and the opponents |
+| `GET /api/game` | | Get the position, the legal moves, the seats, the clock, a request for a draw and the opponents |
 | `POST /api/sit` | `name` | Become the opponent of the host. Get your `color` and `token`. |
 | `POST /api/ready` | `token` | Tell the table that you are ready |
 | `POST /api/move` | `uci`, `token` | Play a move, such as `e2e4` or `e7e8q` |
 | `POST /api/resign` | `token` | Resign. The other side wins. |
+| `POST /api/draw` | `token` | Request a draw, one time for each move of your side. If the other side requested a draw, accept it. |
+| `POST /api/refuse` | `token` | Refuse the request for a draw, or cancel your request |
 | `POST /api/leave` | `token`, `reason` (optional) | Remove the opponent (opponent or host). During a game, the opponent loses. |
 | `POST /api/invite` | `name`, `token` | Make a plugin the opponent (host only) |
 | `POST /api/side` | `color`, `token` | Select the side of the host before the game starts (host only) |

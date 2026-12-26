@@ -53,6 +53,7 @@ priv fn army(name: str) -> str { if name == "white" { "white" } else { "red" } }
 priv fn headline(s: State) -> str {
     let .Some(game) = s.game else { return "connecting" }
     let turn = army(s.current().turn.name())
+    if game.draw != "" { return "${army(game.draw)} requests a draw" }
     match game.status {
         "waiting" => if s.role is .Watcher { "the game did not start" }
             else if s.is_alone(game) { "select an opponent" }
@@ -156,6 +157,25 @@ priv fn moves(mut v: ui.View<Msg>, s: State, p: Look) {
     }
 }
 
+/// The buttons that stop a game: a draw, or a win for the other player.
+priv fn stops(mut v: ui.View<Msg>, s: State, game: Game, p: Look) {
+    let is_mine = (game.draw == "white" && s.plays(.White)) || (game.draw == "black" && s.plays(.Black))
+    row(mut v, "stops") { mut v =>
+        if game.draw != "" && !is_mine {
+            button(mut v, "accept", "accept", (HALF, BUTTON_H), p, .Draw, p.text, .Chosen)
+            button(mut v, "refuse", "refuse", (HALF, BUTTON_H), p, .Refuse, p.text)
+            return
+        }
+        if is_mine { button(mut v, "cancel", "cancel request", (HALF, BUTTON_H), p, .Refuse, p.text) }
+        else {
+            let is_off = s.has_asked(game)
+            button(mut v, "draw", "request draw", (HALF, BUTTON_H), p, .Draw,
+                if is_off { p.faint } else { p.text }, if is_off { .Off } else { .Plain })
+        }
+        button(mut v, "resign", "resign", (HALF, BUTTON_H), p, .AskResign, p.text)
+    }
+}
+
 /// The buttons at the bottom of the panel.
 priv fn actions(mut v: ui.View<Msg>, s: State, game: Game, p: Look) {
     if s.is_resigning {
@@ -177,7 +197,7 @@ priv fn actions(mut v: ui.View<Msg>, s: State, game: Game, p: Look) {
         return
     }
     if s.role is .Watcher { return }
-    if s.can_resign() { button(mut v, "resign", "resign", (FULL, BUTTON_H), p, .AskResign, p.text) }
+    if s.can_stop() { stops(mut v, s, game, p) }
     else if game.moves.is_empty() { button(mut v, "menu", "cancel", (FULL, BUTTON_H), p, .Restart, p.text) }
     else { button(mut v, "new", "new game", (FULL, READY_H), p, .Restart, p.text, .Chosen) }
 }

@@ -19,6 +19,12 @@ pub struct Leave { token: str, reason: Option<str> = .None }
 pub struct Resign { token: str }
 
 @derive(std.Json)
+pub struct Draw { token: str }
+
+@derive(std.Json)
+pub struct Refuse { token: str }
+
+@derive(std.Json)
 pub struct SetSide { color: str, token: str }
 
 @derive(std.Json)
@@ -38,6 +44,7 @@ impl http.Status for NotAllowed { fn status(_e: Self) -> u16 { 403 } }
 impl http.Status for NoSuchOpponent { fn status(_e: Self) -> u16 { 404 } }
 impl http.Status for GameStarted { fn status(_e: Self) -> u16 { 409 } }
 impl http.Status for NotInPlay { fn status(_e: Self) -> u16 { 409 } }
+impl http.Status for AlreadyAsked { fn status(_e: Self) -> u16 { 409 } }
 impl http.Status for IllegalMove { fn status(_e: Self) -> u16 { 422 } }
 
 @derive(http.Api)
@@ -65,6 +72,14 @@ pub service Api {
     @http.post(path: "/resign")
     @http.body(body)
     fn resign(body: Resign) -> Snapshot fails { NotAllowed, NotInPlay }
+
+    @http.post(path: "/draw")
+    @http.body(body)
+    fn draw(body: Draw) -> Snapshot fails { NotAllowed, NotInPlay, AlreadyAsked }
+
+    @http.post(path: "/refuse")
+    @http.body(body)
+    fn refuse(body: Refuse) -> Snapshot fails { NotAllowed }
 
     @http.post(path: "/invite")
     @http.body(body)
@@ -118,6 +133,15 @@ pub layer Api.Live(shared: view Shared<Mutex<Table>>): Api needs { std.sys.Clock
     fn resign(body: Resign) -> Snapshot fails { NotAllowed, NotInPlay } {
         let now = now_ms()
         shared.with_mutex({ mut t => t.tick(now); t.resign(body.token)?; t.snapshot() })
+    }
+
+    fn draw(body: Draw) -> Snapshot fails { NotAllowed, NotInPlay, AlreadyAsked } {
+        let now = now_ms()
+        shared.with_mutex({ mut t => t.tick(now); t.request_draw(body.token)?; t.snapshot() })
+    }
+
+    fn refuse(body: Refuse) -> Snapshot fails { NotAllowed } {
+        shared.with_mutex({ mut t => t.refuse_draw(body.token)?; t.snapshot() })
     }
 
     fn invite(body: Invite) -> Snapshot fails { NotAllowed, SeatTaken, NoSuchOpponent } {

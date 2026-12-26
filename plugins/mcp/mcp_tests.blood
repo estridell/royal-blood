@@ -12,3 +12,15 @@ test "the text shows the attackers and the guards" {
     assert threats(p, .Black) == "\n  rook e8, attacked by queen e2, guarded by nothing"
     assert threats(chess.Position.start(), .White) == " none"
 }
+
+test "the text tells the player about a request for a draw" {
+    let t = table.Table.new("host")
+    let _ = t.sit(table.Seat { name: "ada", token: "ada", is_plugin: false })?
+    t.set_ready("host")?
+    t.set_ready("ada")?
+    t.play("e2e4", "host")?
+    assert !describe(t.snapshot(), "black").contains("draw")
+    t.request_draw("host")?
+    assert describe(t.snapshot(), "black").contains("The other player requests a draw.")
+    assert describe(t.snapshot(), "white").contains("You requested a draw.")
+}
