@@ -93,9 +93,10 @@ function isSame(a, b) {
 
 // The blood on the board. Refer to `read_stains` in exports.blood.
 function readStains() {
-  const size = 8 * 8, data = room(size * 4)
+  const size = 8 * 8
+  room(size * 4)
   const count = blood.read_stains(board.handle, buffer.at, size)
-  const numbers = new Float32Array(data.buffer, buffer.at, size)
+  const numbers = new Float32Array(blood.memory.buffer, buffer.at, size)
   return Array.from({ length: count }, (_, i) => numbers.slice(i * 8, i * 8 + 8))
 }
 
@@ -107,9 +108,11 @@ function readStain(index, size) {
 
 // The number and the position of each image. Refer to `read_images`.
 function readImages() {
-  const size = 2 * 80, data = room(size * 8)
+  const size = 2 * 80
+  room(size * 8)
   const count = blood.read_images(board.handle, buffer.at, size)
-  const numbers = new BigUint64Array(data.buffer, buffer.at, size), places = new Uint32Array(data.buffer, buffer.at, size * 2)
+  const { buffer: bytes } = blood.memory
+  const numbers = new BigUint64Array(bytes, buffer.at, size), places = new Uint32Array(bytes, buffer.at, size * 2)
   return Array.from({ length: count }, (_, i) => [numbers[i * 2], places[i * 4 + 2] / 256, places[i * 4 + 3] / 256])
 }
 
@@ -148,6 +151,7 @@ addEventListener('keydown', e => {
 // --- communicate with the table ---
 
 // Gets `size` bytes in the memory of the module.
+// A call to the module can replace `memory.buffer`. After a call, get `memory.buffer` again.
 function room(size) {
   if (size > buffer.size) {
     if (buffer.size) blood.blood_free(buffer.at, buffer.size)
