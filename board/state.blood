@@ -1,7 +1,14 @@
 /// The data of the board, and the effect of each click.
 namespace board
 
-const FRAME: std.time.Duration = std.time.Duration { ns: 16_000_000 }
+/// The time in milliseconds until the next frame. Blood that becomes dry needs fewer frames.
+const SOON: u32 = 1
+const LATER: u32 = 100
+const MAX_SPLASHES: u64 = 4
+/// The sounds of a move. A move can have more than one.
+const HIT: u32 = 1
+const SPLASH: u32 = 2
+const ALARM: u32 = 4
 /// The page sends this key after it supplies a new game.
 const NEWS: ui.KeyIn = ui.KeyIn.Hotkey { id: 1 }
 /// The page sends these keys for the arrow keys: left, right, up and down.
@@ -63,7 +70,6 @@ pub enum Msg {
     Forward
     Live
     News
-    Frame
 }
 
 pub struct State {
@@ -87,8 +93,20 @@ pub struct State {
     last: Option<chess.Move> = .None
     /// The number of captured pieces of each kind, first for White, then for Black.
     taken: [u64; 12] = [0; 12]
-    /// The number of frames since the last move.
-    age: u64 = REST
+    /// The time in milliseconds, and the time at which the last piece landed.
+    now: u64 = 0
+    landed: u64 = 0
+    /// The pieces that move, and the time of their start. The first is the piece of the player.
+    flights: Vec<Flight> = []
+    started: u64 = 0
+    splashes: Vec<Splash> = []
+    grit: Grit = Grit {}
+    /// The sounds that the page must make when the piece lands.
+    sounds: u32 = 0
+    /// The square below the mouse.
+    pointer: Option<u64> = .None
+    /// The user does not want movement on the screen.
+    is_calm: bool = false
     /// The requests that the page must send. Each line has a path and its JSON.
     orders: str = ""
 }
@@ -188,8 +206,7 @@ fn State.update(mut s: State, move game: Game) -> bool {
     // If the side of the host changes, show that side at the bottom.
     let is_new_side = s.role == .Host && !(s.game is .Some(old) && old.host == game.host)
     if is_new_side { s.is_flipped = game.host == "black" }
-    let is_move = s.accept(move game)
-    is_move
+    s.accept(move game)
 }
 
 priv fn State.accept(mut s: State, move game: Game) -> bool {
@@ -199,6 +216,10 @@ priv fn State.accept(mut s: State, move game: Game) -> bool {
         return false
     }
     let is_move = s.game is .Some(old) && game.moves.len() > old.moves.len()
+    if game.moves.is_empty() {
+        s.flights = []
+        s.splashes = []
+    }
     s.follow(game)
     s.legal = []
     for uci in game.legal {
@@ -219,6 +240,8 @@ fn State.tap(mut s: State, square: u64) -> Option<chess.Move> {
     s.is_resigning = false
     if !s.is_live() {
         s.show(s.sans.len())
+        s.flights = []
+        s.splashes = []
         return .None
     }
     if s.selected is .Some(from) && s.plays(s.position().turn) {
@@ -238,13 +261,102 @@ fn State.tap(mut s: State, square: u64) -> Option<chess.Move> {
 
 priv fn State.play(mut s: State, m: chess.Move) { s.orders.push("move {\"uci\":\"${m.uci()}\"}\n") }
 
-/// Shows a different position and moves its last piece.
-priv fn State.jump(mut s: State, at: u64, mut cmds: ui.Cmds<Msg>) {
+/// The number of frames of 16 ms since a piece landed.
+fn State.age(s: State) -> u64 {
+    if s.landed == 0 || s.now < s.landed { REST } else { std.num.min((s.now - s.landed) / 16, REST) }
+}
+
+/// The blood on the piece that is on a square, or that moves to it.
+fn State.wet(s: State, square: u64) -> Wet {
+    let most = Wet {}
+    for splash in s.splashes {
+        if splash.wet(square, s.now) is .Some(it) && it.amount * it.left >= most.amount * most.left { most = it }
+    }
+    most
+}
+
+/// The pieces that move, with their positions.
+fn State.movers(s: State) -> Vec<(Flight, Pose)> {
+    let ms = std.u64.saturating_sub(s.now, s.started).to_f32()
+    let movers: Vec<(Flight, Pose)> = []
+    for flight in s.flights {
+        // A pawn that promotes becomes the new piece when it lands.
+        let now = s.position().board[flight.to] ?? flight.piece
+        let piece = if s.now < s.landed { flight.piece } else { now }
+        movers.push((Flight { piece, ..flight }, flight.pose(ms, s.is_flipped)))
+    }
+    movers
+}
+
+/// The pieces that do not move. A captured piece stays until the impact.
+fn State.scene(s: State) -> chess.Position {
+    if s.flights.is_empty() || s.at == 0 { return s.position() }
+    let is_down = s.now >= s.landed
+    let scene = if is_down { s.position() } else { s.track[s.at - 1] }
+    for flight in s.flights { scene.board[if is_down { flight.to } else { flight.from }] = .None }
+    scene
+}
+
+/// Starts the animation of the last move.
+priv fn State.launch(mut s: State) {
+    s.landed = s.now
+    s.flights = []
+    if s.at == 0 { return }
+    let .Some(m) = s.last else { return }
+    let before = s.track[s.at - 1]
+    let victim = before.taken(m)
+    s.sounds = if victim.is_some() { SPLASH } else { HIT }
+    if s.position().in_check(s.position().turn) { s.sounds |= ALARM }
+    if s.is_calm { return }
+    let .Some(piece) = before.board[m.from] else { return }
+    let flight = Flight.new(piece, m.from, m.to)
+    s.flights.push(flight)
+    if piece.kind is .King && (m.from + 2 == m.to || m.to + 2 == m.from) {
+        let (from, to) = if m.to > m.from { (m.to + 1, m.to - 1) } else { (m.to - 2, m.to + 1) }
+        s.flights.push(Flight { piece: chess.Piece { kind: .Rook, ..piece }, from, to, time: flight.time })
+    }
+    s.started = s.now
+    s.landed = s.now + flight.time.to_u64()
+    let square = if victim.is_some() && before.board[m.to].is_none() { m.from / 8 * 8 + m.to % 8 } else { m.to }
+    for splash in mut s.splashes {
+        splash.wash(square)
+        for it in s.flights { splash.carry(it.from, it.to) }
+        // The blood does not have the shape of the new piece.
+        if m.promotion.is_some() { splash.wash(m.to) }
+    }
+    if victim is .Some(it) {
+        let push = heading(m.from, m.to, false)
+        if s.splashes.len() >= MAX_SPLASHES {
+            let oldest = s.splashes[0].at
+            s.splashes.retain({ splash => splash.at != oldest })
+        }
+        s.splashes.push(Splash.new(s.landed, square, it, s.position(), push, s.is_flipped, mut s.grit))
+    }
+}
+
+/// Removes the animations that are complete. Returns the time until the next frame. If nothing moves, it is 0.
+fn State.advance(mut s: State) -> u32 {
+    let now = s.now
+    if now >= s.landed + SETTLE.to_u64() { s.flights = [] }
+    s.splashes.retain({ splash => now < splash.at + GONE.to_u64() })
+    let is_fast = s.age() < REST || now < s.landed
+    for splash in mut s.splashes {
+        if now < splash.at + SPRAY.to_u64() { is_fast = true }
+    }
+    if is_fast { SOON } else if s.splashes.is_empty() { 0 } else { LATER }
+}
+
+/// Shows a different position. If it is the next position, the piece moves.
+priv fn State.jump(mut s: State, at: u64) {
     if at == s.at || at > s.sans.len() { return }
+    let is_next = at == s.at + 1
     s.show(at)
     s.selected = .None
-    if s.age >= REST { cmds.after(FRAME, .Frame) }
-    s.age = 0
+    if is_next { s.launch() } else {
+        s.flights = []
+        s.splashes = []
+        s.landed = if s.is_calm { 0 } else { s.now }
+    }
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -264,7 +376,10 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Side(color) => s.orders.push("side {\"color\":\"${color.name()}\"}\n")
         .Ready => if s.game is .Some(game) && s.must_confirm(game) { s.orders.push("ready {}\n") }
         .Restart => s.orders.push("new {}\n")
-        .Flip => s.is_flipped = !s.is_flipped
+        .Flip => {
+            s.is_flipped = !s.is_flipped
+            for splash in mut s.splashes { splash.spray(s.is_flipped, mut s.grit) }
+        }
         .Clock(i) => {
             let (seconds, increment) = CLOCKS[i]
             s.orders.push("clock {\"seconds\":$seconds,\"increment\":$increment}\n")
@@ -275,20 +390,13 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.is_resigning = false
             s.orders.push("resign {}\n")
         }
-        .Show(at) => s.jump(at, mut cmds)
-        .First => s.jump(0, mut cmds)
-        .Back => if s.at > 0 { s.jump(s.at - 1, mut cmds) }
-        .Forward => s.jump(s.at + 1, mut cmds)
-        .Live => s.jump(s.sans.len(), mut cmds)
+        .Show(at) => s.jump(at)
+        .First => s.jump(0)
+        .Back => if s.at > 0 { s.jump(s.at - 1) }
+        .Forward => s.jump(s.at + 1)
+        .Live => s.jump(s.sans.len())
         .News => if std.mem.take(mut s.news) is .Some(game) {
-            if s.update(game.clone()) {
-                if s.age >= REST { cmds.after(FRAME, .Frame) }
-                s.age = 0
-            }
-        }
-        .Frame => if s.age < REST {
-            s.age += 1
-            cmds.after(FRAME, .Frame)
+            if s.update(game.clone()) { if s.is_live() { s.launch() } else { s.sounds = HIT } }
         }
     }
     move cmds

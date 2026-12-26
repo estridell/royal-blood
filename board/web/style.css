@@ -27,7 +27,8 @@ main {
 }
 
 #surface { position: relative; aspect-ratio: var(--w) / var(--h); }
-#ink { width: 100%; height: 100%; display: block; }
+/* The page has the squares and the text. The ink above it has the blood and the pieces. */
+#page, #ink { position: absolute; width: 100%; height: 100%; }
 
 /* These buttons are above the canvas. Thus, keyboards and screen readers can also use the board. */
 #access { position: absolute; top: 0; left: 0; width: calc(var(--w) * 1px); height: calc(var(--h) * 1px); transform-origin: 0 0; }

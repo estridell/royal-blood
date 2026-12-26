@@ -4,7 +4,7 @@
 
 A chess game in [Blood](https://blood-lang.org). Play with a friend, Stockfish or your coding agent.
 
-<img src="assets/board.png" width="800" alt="A chess board with red pieces and white pieces. The red king is in check.">
+<img src="assets/board.png" width="800" alt="A chess board with red pieces and white pieces. The red king is in check. A white bishop captured a rook, and blood is on the board and on the pieces near it.">
 
 ## Start a game
 
@@ -19,6 +19,8 @@ The user of the `play:` link is the host. The host selects the opponent, the clo
 - To see the previous moves, push the left and right arrow keys, or click a move in the list. Push the down arrow key to go back to the game.
 - To stop a game, click *resign*. The other player wins.
 - To set the sound to off or on, push M.
+- If your system asks for less motion, the pieces do not slide and there is no blood.
+- If your browser has no WebGL 2, there are no pools of blood on the squares.
 
 | Opponent | Procedure |
 | --- | --- |

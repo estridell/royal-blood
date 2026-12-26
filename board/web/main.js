@@ -1,9 +1,10 @@
 // Connects the board to the HTTP API of the table. The board is WebAssembly, made from Blood.
-import { EV, STRIDE } from './ui/abi.js'
+import { EV } from './ui/abi.js'
 import { semantics } from './ui/host.js'
-import { decodeHalf, drawQuads2d, labels } from './ui/render.js'
+import { drawQuads2d, labels } from './ui/render.js'
 import { openWindow } from './ui/window.js'
-import { hear } from './sound.js'
+import { inkRenderer } from './ink.js'
+import { hearEnd, hearMove } from './sound.js'
 
 // The panel is at the right side of the board. If the window is narrow, the panel is below it.
 const isTall = innerWidth < innerHeight
@@ -14,7 +15,8 @@ const STEPS = { ArrowLeft: 2, ArrowRight: 3, ArrowUp: 4, ArrowDown: 5 }
 const ROLES = { watcher: 0, host: 1, white: 2, black: 3 }
 const WATCHER = { role: 'watcher', token: '' }
 
-const canvas = document.getElementById('ink')
+const canvas = document.getElementById('page')
+const ink = document.getElementById('ink')
 const access = document.getElementById('access')
 const status = document.getElementById('status')
 const ctx = canvas.getContext('2d')
@@ -44,52 +46,86 @@ function take(next) {
 
 // --- draw the board ---
 
-let frameId = 0, timer = 0
+let frameId = 0, timer = 0, wakeId = 0
 const sync = semantics(access, null, step, null)
+const pen = inkRenderer(ink, WIDTH, HEIGHT, readStain, readImage)
 
+// Sends an event to the board.
 function step(kind = 0, mods = 0, a = 0, b = 0) {
-  cancelAnimationFrame(frameId)
-  clearTimeout(timer)
-  const frame = board.step(performance.now(), kind, mods, a, b)
-  const scale = canvas.width / WIDTH
-  drawQuads2d(ctx, frame, WIDTH, HEIGHT, scale)
-  drawInk(frame, scale)
-  labels(ctx, frame.runs, WIDTH, HEIGHT, scale, 'all', false)
+  clearTimeout(wakeId)
+  const now = performance.now(), frame = board.step(now, kind, mods, a, b)
+  drawPage(frame)
+  pen.setStrokes(frame)
   sync(frame, false)
   const { wakeup } = frame
-  if (wakeup.kind === 'now') frameId = requestAnimationFrame(() => step())
-  if (wakeup.kind === 'at') timer = setTimeout(step, Math.max(0, wakeup.deadline - performance.now()))
+  if (wakeup.kind !== 'idle') wakeId = setTimeout(step, wakeup.kind === 'at' ? Math.max(wakeup.deadline - now, 0) : 16)
+  hearMove(blood.take_sounds(board.handle))
+  animate()
   sendOrders()
 }
 
-// The canvas renderer in `ui.web` does not draw strokes. The pieces have only short horizontal
-// strokes. Thus, draw them as rectangles, with one path for each color.
-function drawInk({ strokes, strokeCount }, scale) {
-  const data = new DataView(strokes.buffer, strokes.byteOffset, strokeCount * STRIDE.stroke)
-  const paths = new Map()
-  for (let at = 0; at < data.byteLength; at += STRIDE.stroke) {
-    const x = data.getFloat32(at, true), y = data.getFloat32(at + 4, true)
-    const width = data.getFloat32(at + 16, true) - x, half = data.getFloat32(at + 24, true)
-    const color = data.getBigUint64(at + 40, true)
-    if (!paths.has(color)) paths.set(color, new Path2D())
-    paths.get(color).rect(x, y - half, width, half * 2)
-  }
-  ctx.setTransform(scale, 0, 0, scale, 0, 0)
-  for (const [color, path] of paths) {
-    ctx.fillStyle = css(color)
-    ctx.fill(path)
-  }
+// Draws the pieces and the blood. While they move, this is the only work of each frame.
+function animate() {
+  cancelAnimationFrame(frameId)
+  clearTimeout(timer)
+  const delay = blood.animate(board.handle, performance.now())
+  pen.draw(readStains(), readImages())
+  if (delay === 1) frameId = requestAnimationFrame(animate)
+  else if (delay) timer = setTimeout(animate, delay)
 }
 
-// Changes four premultiplied linear half floats into a CSS color.
-function css(color) {
-  const [r, g, b, a] = [0n, 16n, 32n, 48n].map(shift => decodeHalf(Number((color >> shift) & 0xffffn)))
-  return `color(srgb-linear ${r / a} ${g / a} ${b / a} / ${a})`
+// Draws the squares and the text, but only if they changed.
+let drawn = []
+function drawPage(frame) {
+  const parts = [frame.quads, frame.runBytes, frame.text, frame.clips]
+  if (parts.every((it, i) => isSame(it, drawn[i]))) return
+  drawn = parts.map(it => it.slice())
+  const scale = canvas.width / WIDTH
+  drawQuads2d(ctx, frame, WIDTH, HEIGHT, scale)
+  labels(ctx, frame.runs, WIDTH, HEIGHT, scale, 'all', false)
+}
+
+function isSame(a, b) {
+  if (a.length !== b?.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
+// The blood on the board. Refer to `read_stains` in exports.blood.
+function readStains() {
+  const size = 8 * 8, data = room(size * 4)
+  const count = blood.read_stains(board.handle, buffer.at, size)
+  const numbers = new Float32Array(data.buffer, buffer.at, size)
+  return Array.from({ length: count }, (_, i) => numbers.slice(i * 8, i * 8 + 8))
+}
+
+function readStain(index, size) {
+  room(size * 4)
+  blood.read_stain(board.handle, index, buffer.at, size)
+  return new Float32Array(blood.memory.buffer, buffer.at, size)
+}
+
+// The number and the position of each image. Refer to `read_images`.
+function readImages() {
+  const size = 2 * 80, data = room(size * 8)
+  const count = blood.read_images(board.handle, buffer.at, size)
+  const numbers = new BigUint64Array(data.buffer, buffer.at, size), places = new Uint32Array(data.buffer, buffer.at, size * 2)
+  return Array.from({ length: count }, (_, i) => [numbers[i * 2], places[i * 4 + 2] / 256, places[i * 4 + 3] / 256])
+}
+
+function readImage(index) {
+  const size = 10 * 1500
+  room(size * 4)
+  const count = blood.read_image(board.handle, index, buffer.at, size)
+  return new Float32Array(blood.memory.buffer, buffer.at, count)
 }
 
 new ResizeObserver(([{ contentRect }]) => {
-  canvas.width = Math.round(contentRect.width * devicePixelRatio)
-  canvas.height = Math.round(contentRect.height * devicePixelRatio)
+  for (const it of [canvas, ink]) {
+    it.width = Math.round(contentRect.width * devicePixelRatio)
+    it.height = Math.round(contentRect.height * devicePixelRatio)
+  }
+  drawn = []
   access.style.transform = `scale(${contentRect.width / WIDTH})`
   step()
 }).observe(canvas)
@@ -139,7 +175,7 @@ async function look() {
     if (game !== shown) {
       show(shown = game)
       const now = JSON.parse(game)
-      hear(last, now)
+      hearEnd(last, now, sideOf(seat.role, now))
       checkSeat(last = now)
     }
     explain(last)
@@ -147,6 +183,8 @@ async function look() {
     say('There is no connection to the table.', true)
   }
 }
+
+const sideOf = (role, game) => role === 'host' ? game.host : role === 'watcher' ? '' : role
 
 function say(words, isBad) {
   status.textContent = words
@@ -192,7 +230,10 @@ async function sendOrders() {
   await look()
 }
 
-document.fonts.ready.then(() => step())
+document.fonts.ready.then(() => {
+  drawn = []
+  step()
+})
 showSeat()
 for (;;) {
   await look()

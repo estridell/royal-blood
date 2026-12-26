@@ -1,0 +1,429 @@
+/// The blood of a captured piece. The piece breaks, and its blood hits the board in the direction
+/// of the move. The board and the pieces react:
+///
+/// - The squares absorb the blood. It changes the color of each square, then it dries and fades.
+/// - A piece stops the drops that hit it. The dots of the piece become red, and the piece rocks.
+/// - At the edge of the board, the blood goes back.
+///
+/// Each splash is calculated only one time, before the impact. For each position, the result is the
+/// quantity of blood and the time at which it arrives. From this, the graphics card draws the blood
+/// of each frame. Refer to `web/ink.js`.
+///
+/// The blood is always below the pieces. All sizes are in points, and all times in milliseconds.
+namespace board
+
+/// The end of the break, the end of the movement, the start of the fade, and its end.
+const BURST: f32 = 260.0
+const SPRAY: f32 = 1000.0
+const DRY: f32 = 5500.0
+const GONE: f32 = 13000.0
+
+const FIELD: f32 = 480.0
+/// The height of one cell of blood. Its width is 1.
+const LINE: f32 = 0.5
+/// The number of cells in one row of the board, and on the board.
+const COLUMNS: u64 = 480
+const CELLS: u64 = 960 * COLUMNS
+/// At this time, no drop moves.
+const LANDED: f32 = 360.0
+/// The blood goes in some narrow jets, not equally in all directions.
+const JETS: u64 = 9
+const POOLS: u64 = 50
+const DROPS: u64 = 130
+const MIST: u64 = 170
+/// The value for a piece that is not on the board.
+const NOWHERE: u64 = 64
+/// The maximum blood on a piece. With more, a white piece looks like a red piece.
+const MAX_WET: f32 = 0.6
+/// The distance from the center of a square to the feet of its piece.
+const FEET: f32 = 17.0
+const UNKNOWN: f32 = 9.0
+
+/// Gives numbers that look random. The same seed always gives the same numbers.
+@derive(Copy)
+struct Dice { seed: u64 }
+
+priv fn Dice.roll(mut d: Dice) -> f32 {
+    d.seed = d.seed * 48271 % 2147483647
+    (d.seed % 100000).to_f32() / 100000.0
+}
+
+/// A number from -1 to 1 that is usually near 0.
+priv fn Dice.near(mut d: Dice) -> f32 { (d.roll() + d.roll() + d.roll()) / 1.5 - 1.0 }
+
+/// A drop that goes to (`x`, `y`), relative to the feet of the captured piece. Its mark has the
+/// length `long` and becomes thin in the direction of the movement.
+@derive(Copy)
+struct Drop {
+    x: f32
+    y: f32
+    radius: f32
+    time: f32
+    long: f32 = 0.0
+    /// A pool does not move. It becomes larger until `time`.
+    is_pool: bool = false
+    /// The change of direction when the drop goes back at the edge.
+    skew: f32 = 0.0
+}
+
+/// The blood on the piece that was on `square` at the impact.
+@derive(Copy)
+struct Hit { square: u64, amount: f32, lean: f32, time: f32 }
+
+/// The blood on a part of the board. Each cell has two numbers: the quantity of blood, and the time
+/// at which it arrives.
+struct Stain { left: u64, top: u64, width: u64, height: u64, cells: Vec<f32> }
+
+/// The surface of the board. It is not smooth, thus the edge of the blood is not smooth. A cell that
+/// is not calculated is `UNKNOWN`.
+pub struct Grit { cells: Vec<f32> = [] }
+
+struct Splash {
+    /// The time of the impact.
+    at: u64
+    square: u64
+    victim: chess.Piece
+    /// The direction of the hit, from the side of White.
+    push: (f32, f32)
+    drops: Vec<Drop>
+    mist: Vec<Drop>
+    hits: Vec<Hit>
+    stain: Stain
+    /// The pieces at the time of the impact.
+    stood: [Option<chess.Piece>; 64]
+    /// The square on which each of these pieces is now. The blood on a piece moves with it.
+    homes: [u64; 64]
+}
+
+fn tones(colors: [u32; 4]) -> [ui.Color; 4] { [rgb(colors[0]), rgb(colors[1]), rgb(colors[2]), rgb(colors[3])] }
+
+fn Splash.new(at: u64, square: u64, victim: chess.Piece, now: chess.Position, push: (f32, f32), is_flipped: bool, mut grit: Grit) -> Splash {
+    let homes: [u64; 64] = [NOWHERE; 64]
+    for i in 0..64u64 { if now.board[i].is_some() { homes[i] = i } }
+    let s = Splash { at, square, victim, push, drops: [], mist: [], hits: [], stain: Stain { left: 0, top: 0, width: 0, height: 0, cells: [] }, stood: now.board, homes }
+    s.spray(is_flipped, mut grit)
+    s
+}
+
+fn feet(square: u64, is_flipped: bool) -> (f32, f32) {
+    let (x, y) = center(square, is_flipped)
+    (x, y + FEET)
+}
+
+/// Calculates the path of each drop. It is different if the user turns the board.
+fn Splash.spray(mut s: Splash, is_flipped: bool, mut grit: Grit) {
+    let dice = Dice { seed: s.at % 1000003 * 64 + s.square + 1 }
+    let (px, py) = s.push
+    let side: f32 = if is_flipped { -1.0 } else { 1.0 }
+    let (dx, dy) = (px * side, py * side)
+    let ahead = std.f32.atan2(dy, dx)
+    s.drops = []
+    s.mist = []
+    s.hits = []
+    for i in 0..POOLS {
+        // The pool is long in the direction of the hit, and it becomes narrow.
+        let far = if i < 7 { 2.5 * i.to_f32() } else { 10.0 + 60.0 * std.f32.pow(dice.roll(), 1.2) }
+        let across = dice.near() * (30.0 - far * 0.22)
+        s.drops.push(Drop {
+            is_pool: true
+            x: dx * far - dy * across, y: dy * far + dx * across
+            radius: (4.5 + dice.roll() * 8.5) * (1.0 - far / 120.0), time: 90.0 + far * 1.6 + dice.roll() * 160.0
+        })
+    }
+    let jets: Vec<(f32, f32)> = []
+    for i in 0..JETS {
+        let turn = ahead + dice.near() * 1.15
+        let power = if i < 3 { 0.7 + 0.3 * dice.roll() } else { 0.25 + 0.6 * dice.roll() }
+        jets.push((turn, power))
+        // The start of a jet stays connected to the pool.
+        let far = 34.0 + 62.0 * power * (0.6 + 0.4 * dice.roll())
+        s.throw(turn, far, 2.2 + 3.4 * power, far - 10.0, 0.0, is_flipped)
+    }
+    for i in 0..DROPS {
+        let (turn, power) = jets[i % JETS]
+        let is_wide = dice.roll() < 0.2
+        let aim = if is_wide { ahead + dice.near() * 1.7 } else { turn + dice.near() * 0.16 }
+        let far = if is_wide { 22.0 + 60.0 * dice.roll() } else { 34.0 + (70.0 + 150.0 * power) * std.f32.pow(dice.roll(), 1.3) }
+        let radius = (0.8 + 3.4 * std.f32.pow(dice.roll(), 3.5)) * (1.15 - far / 420.0)
+        s.throw(aim, far, radius, radius * (0.6 + far / 32.0), (dice.roll() - 0.5) * 2.4, is_flipped)
+    }
+    for i in 0..MIST {
+        let (turn, power) = jets[i * 7 % JETS]
+        let far = 18.0 + (60.0 + 170.0 * power) * dice.roll()
+        let aim = turn + dice.near() * 0.42
+        let half = 0.25 + 0.4 * dice.roll() * dice.roll()
+        s.mist.push(Drop { x: std.f32.cos(aim) * far, y: std.f32.sin(aim) * far, radius: half, time: 60.0 + far * 0.9, skew: dice.roll() - 0.5 })
+    }
+    // Drops in the air also hit the near pieces. There is more blood on a piece in the direction
+    // of the hit.
+    let (cx, cy) = feet(s.square, is_flipped)
+    for square in 0..64u64 {
+        if square == s.square || s.stood[square].is_none() { continue }
+        let (x, y) = feet(square, is_flipped)
+        let far = std.f32.hypot(x - cx, y - cy)
+        let (ux, uy) = ((x - cx) / far, (y - cy) / far)
+        let amount = (1.0 - far / 230.0) * (0.42 + 0.48 * (ux * dx + uy * dy)) * (0.85 + 0.5 * dice.roll())
+        if amount > 0.1 { s.soak(square, amount * 9.0, ux, 50.0 + far * 0.7) }
+    }
+    // The piece that hits stands in the blood.
+    if s.stood[s.square].is_some() { s.hits.push(Hit { square: s.square, amount: 0.72, lean: 0.0, time: 0.0 }) }
+    s.land(is_flipped, mut grit)
+}
+
+/// Adds a drop. The first piece in its path stops it and becomes red.
+priv fn Splash.throw(mut s: Splash, turn: f32, far: f32, radius: f32, long: f32, skew: f32, is_flipped: bool) {
+    let (cx, cy) = feet(s.square, is_flipped)
+    let (ux, uy) = (std.f32.cos(turn), std.f32.sin(turn))
+    let drop = Drop { x: ux * far, y: uy * far, radius, time: 60.0 + far * 0.9, long, skew }
+    for step in 1..=32u64 {
+        let part = step.to_f32() / 32.0
+        let (x, y) = drop.at(cx, cy, part)
+        let square = square_at(x, y, is_flipped)
+        if square == s.square || s.stood[square].is_none() { continue }
+        let (hx, hy) = feet(square, is_flipped)
+        if std.f32.abs(x - hx) > 14.0 || std.f32.abs(y - hy) > 9.0 { continue }
+        s.soak(square, radius, ux, drop.time * part)
+        s.drops.push(Drop { x: drop.x * part, y: drop.y * part, time: drop.time * part, long: std.num.min(long, far * part * 0.5), ..drop })
+        return
+    }
+    s.drops.push(drop)
+}
+
+/// Adds blood to a piece.
+priv fn Splash.soak(mut s: Splash, square: u64, radius: f32, lean: f32, time: f32) {
+    for hit in mut s.hits {
+        if hit.square != square { continue }
+        hit.amount = std.num.min(hit.amount + radius * 0.04, MAX_WET)
+        hit.time = std.num.min(hit.time, time)
+        return
+    }
+    s.hits.push(Hit { square, amount: std.num.min(0.26 + radius * 0.04, MAX_WET), lean, time })
+}
+
+/// The position on the board after a part of the path.
+priv fn Drop.at(d: Drop, cx: f32, cy: f32, part: f32) -> (f32, f32) { bounce(cx + d.x * part, cy + d.y * part, d.skew) }
+
+/// The part of the path at the time `ms`. The drop is fast until it stops.
+priv fn Drop.part(d: Drop, ms: f32) -> f32 { 1.0 - std.f32.pow(1.0 - unit(ms / d.time), 1.3) }
+
+/// Keeps a position on the board. At the edge, the blood goes back and scatters to the sides.
+priv fn bounce(x: f32, y: f32, skew: f32) -> (f32, f32) {
+    let (over_x, over_y) = (beyond(x), beyond(y))
+    let back_x = x - over_x * 1.55 + over_y * skew * 0.5
+    let back_y = y - over_y * 1.55 + over_x * skew * 0.5
+    (std.num.clamp(back_x, 1.0, FIELD - 1.0), std.num.clamp(back_y, 1.0, FIELD - 1.0))
+}
+
+/// The distance from the edge of the board to a position out of it. On the board, it is 0.
+priv fn beyond(x: f32) -> f32 { x - std.num.clamp(x, 0.0, FIELD) }
+
+/// Moves the blood on a piece with the piece.
+fn Splash.carry(mut s: Splash, from: u64, to: u64) {
+    for i in 0..64u64 {
+        if s.homes[i] == to { s.homes[i] = NOWHERE } else if s.homes[i] == from { s.homes[i] = to }
+    }
+}
+
+fn Splash.wash(mut s: Splash, square: u64) {
+    for i in 0..64u64 { if s.homes[i] == square { s.homes[i] = NOWHERE } }
+}
+
+/// The blood on the piece that is now on `square`.
+fn Splash.wet(s: Splash, square: u64, now: u64) -> Option<Wet> {
+    if now < s.at { return .None }
+    let ms = (now - s.at).to_f32()
+    for hit in s.hits {
+        if s.homes[hit.square] != square || ms < hit.time { continue }
+        let late = ms - hit.time
+        // The hit pushes the top of the piece. Then the piece stands straight again.
+        let tilt = if late > 700.0 { 0.0 } else { hit.lean * hit.amount * 0.34 * std.f32.exp(-late / 130.0) * std.f32.sin(late / 45.0) }
+        return .Some(Wet {
+            amount: hit.amount * unit(late / 90.0 + 0.2), lean: hit.lean, tilt, seed: s.at % 1000 + hit.square * 13
+            dry: unit(ms / DRY), left: s.left(ms)
+        })
+    }
+    .None
+}
+
+/// The part of the blood that did not fade.
+priv fn Splash.left(_s: Splash, ms: f32) -> f32 { 1.0 - unit((ms - DRY) / (GONE - DRY)) }
+
+/// The square at a position on the board.
+fn square_at(x: f32, y: f32, is_flipped: bool) -> u64 {
+    let column = std.num.min(std.num.max(x / SQUARE, 0.0).to_u64(), 7)
+    let row = std.num.min(std.num.max(y / SQUARE, 0.0).to_u64(), 7)
+    if is_flipped { row * 8 + 7 - column } else { (7 - row) * 8 + column }
+}
+
+priv fn chance(column: u32, row: u32) -> f32 { ((column * 7919 + row * 104729 + column * row * 31) % 1009).to_f32() / 1009.0 }
+
+/// A smooth pattern from 0 to 1, with one change for each unit.
+fn noise(x: f32, y: f32) -> f32 {
+    let (column, row) = (x.to_u32(), y.to_u32())
+    let (u, v) = (x - column.to_f32(), y - row.to_f32())
+    let (a, b) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v))
+    let above = chance(column, row) * (1.0 - a) + chance(column + 1, row) * a
+    let below = chance(column, row + 1) * (1.0 - a) + chance(column + 1, row + 1) * a
+    above * (1.0 - b) + below * b
+}
+
+/// Calculates the blood of all drops on the board.
+priv fn Splash.land(mut s: Splash, is_flipped: bool, mut grit: Grit) {
+    let (cx, cy) = feet(s.square, is_flipped)
+    let stain = s.dry_board(is_flipped)
+    for drop in s.drops { drop.pour(mut stain, cx, cy) }
+    if grit.cells.is_empty() { grit.cells = std.Vec.filled(CELLS, UNKNOWN) }
+    for row in 0..stain.height {
+        let start_of_row = row * stain.width
+        for column in 0..stain.width {
+            let i = (start_of_row + column) << 1
+            if stain.cells[i] > 0.0 { stain.cells[i] -= grit.height(stain.left + column, stain.top + row) }
+        }
+    }
+    s.stain = stain
+}
+
+/// The height of the surface in a cell.
+priv fn Grit.height(mut g: Grit, column: u64, row: u64) -> f32 {
+    let i = row * COLUMNS + column
+    if g.cells[i] == UNKNOWN {
+        let (x, y) = (column.to_f32(), row.to_f32() * LINE)
+        g.cells[i] = noise(x * 0.21 + 3.0, y * 0.21) * 0.34 + noise(x * 0.62, y * 0.62 + 5.0) * 0.16 - 0.16
+    }
+    g.cells[i]
+}
+
+/// The length of the path of a drop.
+priv fn Drop.far(d: Drop) -> f32 { std.num.max(std.f32.hypot(d.x, d.y), 1.0) }
+
+/// Adds the mark of a drop. It goes from its tail to its head and becomes thin. A pool is a circle.
+/// Blood that touches other blood flows together.
+priv fn Drop.pour(d: Drop, mut p: Stain, cx: f32, cy: f32) {
+    let start = if d.is_pool { 1.0 } else { std.num.max(1.0 - d.long / d.far(), 0.0) }
+    let tip = if d.is_pool { d.radius } else { std.num.max(d.radius * 0.22, 0.6) }
+    let (ax, ay) = d.at(cx, cy, start)
+    let (bx, by) = d.at(cx, cy, 1.0)
+    let (vx, vy) = (bx - ax, by - ay)
+    let long = std.num.max(vx * vx + vy * vy, 0.001)
+    let radius = std.num.max(d.radius, tip)
+    let (left, top) = (p.left.to_f32(), p.top.to_f32() * LINE)
+    let first = std.num.max(std.num.min(ax, bx) - radius - left, 0.0).to_u64()
+    let last = std.num.min(std.num.max(std.num.max(ax, bx) + radius - left, 0.0).to_u64() + 1, p.width)
+    let high = std.num.max((std.num.min(ay, by) - radius - top) / LINE, 0.0).to_u64()
+    let low = std.num.min(std.num.max((std.num.max(ay, by) + radius - top) / LINE, 0.0).to_u64() + 1, p.height)
+    for row in high..low {
+        let dy = top + (row.to_f32() + 0.5) * LINE - ay
+        let start_of_row = row * p.width
+        for column in first..last {
+            let dx = left + column.to_f32() + 0.5 - ax
+            let along = unit((dx * vx + dy * vy) / long)
+            let (ex, ey) = (dx - vx * along, dy - vy * along)
+            let size = d.radius + (tip - d.radius) * along
+            let near = 1.0 - (ex * ex + ey * ey) / (size * size)
+            if near <= 0.0 { continue }
+            let time = if d.is_pool { d.grown(std.f32.sqrt(1.0 - near)) } else { d.arrival(start + (1.0 - start) * along) }
+            let i = (start_of_row + column) << 1
+            p.cells[i + 1] = if p.cells[i] > 0.0 { std.num.min(p.cells[i + 1], time) } else { time }
+            p.cells[i] += near
+        }
+    }
+}
+
+/// The time at which a pool has a part of its final radius.
+priv fn Drop.grown(d: Drop, part: f32) -> f32 { d.time * (1.0 - std.f32.cbrt(1.0 - part)) }
+
+/// The time at which a drop completes a part of its path. It is the opposite of `Drop.part`.
+priv fn Drop.arrival(d: Drop, part: f32) -> f32 { d.time * (1.0 - std.f32.pow(1.0 - part, 1.0 / 1.3)) }
+
+/// The part of the board that the blood can touch, without blood.
+priv fn Splash.dry_board(s: Splash, is_flipped: bool) -> Stain {
+    let (cx, cy) = feet(s.square, is_flipped)
+    let (x0, y0, x1, y1) = (cx, cy, cx, cy)
+    for drop in s.drops {
+        let (x, y) = drop.at(cx, cy, 1.0)
+        x0 = std.num.min(x0, x - 14.0)
+        y0 = std.num.min(y0, y - 14.0)
+        x1 = std.num.max(x1, x + 14.0)
+        y1 = std.num.max(y1, y + 14.0)
+    }
+    let left = std.num.max(x0, 0.0).to_u64()
+    let top = (std.num.max(y0, 0.0) / LINE).to_u64()
+    let width = std.num.min(x1, FIELD).to_u64() - left
+    let height = (std.num.min(y1, FIELD) / LINE).to_u64() - top
+    Stain { left, top, width, height, cells: std.Vec.filled(width * height * 2, 0.0f32) }
+}
+
+/// The numbers for the page. Refer to `read_stains`.
+fn Splash.wire(s: Splash, now: u64, is_flipped: bool) -> [f32; 8] {
+    let ms = if now < s.at { -1.0f32 } else { (now - s.at).to_f32() }
+    let id = (s.at % 4000000 * 2 + (if is_flipped { 1 } else { 0 })).to_f32()
+    [id, s.stain.left.to_f32(), s.stain.top.to_f32(), s.stain.width.to_f32(), s.stain.height.to_f32(), ms, unit(ms / DRY), s.left(ms)]
+}
+
+/// The number of the image of the sparks. It is even, and the numbers of the pieces are odd.
+fn Splash.rev(s: Splash, now: u64, is_flipped: bool) -> u64 {
+    let ms = (now - s.at).to_f32()
+    let stage = if ms < LANDED { ms.to_u64() } else { 1000 + (unit(ms / DRY) * 24.0).to_u64() + (s.left(ms) * 48.0).to_u64() * 32 }
+    (s.at * 4096 + stage) * 4 + (if is_flipped { 2 } else { 0 })
+}
+
+/// The blood that is not in the stain: the smallest drops, the drops that move, and the parts of the captured piece.
+fn Splash.sparks(s: Splash, now: u64, is_flipped: bool) -> Vec<f32> {
+    let ms = (now - s.at).to_f32()
+    let dots: Vec<f32> = []
+    s.fog(mut dots, ms, is_flipped)
+    if ms < LANDED { s.fly(mut dots, ms, is_flipped) }
+    if ms < BURST { s.burst(mut dots, ms, is_flipped) }
+    dots
+}
+
+priv fn Splash.fog(s: Splash, mut dots: Vec<f32>, ms: f32, is_flipped: bool) {
+    let dry = unit(ms / DRY)
+    let light = rgb(0x871224).mix_srgb(rgb(0x470c15), dry).with_alpha(s.left(ms))
+    let dark = rgb(0x6a0b1a).mix_srgb(rgb(0x33080f), dry).with_alpha(s.left(ms))
+    let (cx, cy) = feet(s.square, is_flipped)
+    for drop in s.mist {
+        let (x, y) = drop.at(cx, cy, drop.part(ms))
+        let square = square_at(x, y, false)
+        let ink = if (square / 8 + square % 8) % 2 == 1 { light } else { dark }
+        dot(mut dots, x, y, drop.radius, ink, FLAT)
+    }
+}
+
+priv fn Splash.fly(s: Splash, mut dots: Vec<f32>, ms: f32, is_flipped: bool) {
+    let (cx, cy) = feet(s.square, is_flipped)
+    for drop in s.drops {
+        if drop.is_pool || drop.time <= ms { continue }
+        let part = drop.part(ms)
+        let (ax, ay) = drop.at(cx, cy, std.num.max(part - drop.long / drop.far(), 0.0))
+        let (bx, by) = drop.at(cx, cy, part)
+        line(mut dots, (ax, ay), (bx, by), drop.radius * 0.65, rgb(0x86101f), ROUND)
+    }
+}
+
+/// The captured piece breaks. Its parts go in the direction of the hit, below the other pieces.
+priv fn Splash.burst(s: Splash, mut dots: Vec<f32>, ms: f32, is_flipped: bool) {
+    let (cx, cy) = center(s.square, is_flipped)
+    let (px, py) = s.push
+    let side: f32 = if is_flipped { -1.0 } else { 1.0 }
+    let t = ms / BURST
+    let go = 1.0 - (1.0 - t) * (1.0 - t)
+    let part = if s.victim.color is .White { tones([0x6b665d, 0xa8a399, 0xd2cec5, 0xffffff]) } else { tones([0xa31429, 0xe0213c, 0xf54860, 0xffb4be]) }
+    let blood = tones([0x700c1d, 0x9c1229, 0xc4152f, 0xc4152f])
+    for row in 0..ROWS {
+        for column in 0..COLS {
+            let dx = (column.to_f32() - 15.75) * PITCH
+            let dy = (row.to_f32() - 17.0) * PITCH
+            let f = facet(s.victim.kind, dx / SCALE, dy / SCALE)
+            let (tone, _) = shade(f)
+            if tone <= 0.04 { continue }
+            let luck = chance((column + 3).to_u32(), (row + s.square).to_u32())
+            let speed = 22.0 + 78.0 * luck
+            let (x, y) = bounce(cx + dx + (px * side * speed + f.x * 9.0) * go,
+                cy + dy + (py * side * speed + f.y * 5.0) * go + (FEET - dy) * 0.85 * t * t, luck - 0.5)
+            let level = if tone > 0.75 { 3 } else if tone > 0.5 { 2 } else if tone > 0.25 { 1 } else { 0u64 }
+            let half = PITCH * 0.47 * std.f32.sqrt(tone) * (1.0 - t * t * t)
+            dot(mut dots, x, y, half, if t < 0.10 + 0.25 * luck { part[level] } else { blood[level] }, FLAT)
+        }
+    }
+}

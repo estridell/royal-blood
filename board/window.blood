@@ -14,7 +14,7 @@ const BOARD_H: f32 = 572.0
 const TROPHIES: [chess.Kind; 5] = [.Pawn, .Knight, .Bishop, .Rook, .Queen]
 const FILES: [str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"]
 
-priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
 
 struct Look {
     page: ui.Color
@@ -34,7 +34,7 @@ struct Look {
     blood: Ink
 }
 
-priv fn look() -> Look {
+fn look() -> Look {
     Look {
         page: rgb(0x0c0c0c), bar: rgb(0x131211), line: rgb(0x23211e), soft_line: rgb(0x1a1816)
         light: rgb(0x1a1816), moved: rgb(0x40392c), picked: rgb(0x35151b)
@@ -56,39 +56,19 @@ fn rule(mut v: ui.View<Msg>, key: str, ink: ui.Color) {
     v.rect(key, ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(ink) }) })
 }
 
-priv fn print(mut v: ui.View<Msg>, it: Print, width: f32, p: Look) {
-    let ink = if it.piece is .Some(piece) && piece.color is .White { p.bone } else { p.blood }
-    v.col_rev("ink", print_rev(it), ui.Box { h: .Fixed(PIECE_H) }) { mut v =>
-        for strip in 0..STRIPS {
-            v.col_ix(strip, ui.Box { h: .Fixed(STRIP_H) }) { mut v =>
-                v.canvas_static("c", ui.Size { w: width, h: STRIP_H }) { mut c =>
-                    print_strip(mut c, it, ink, p.dim, strip, width)
-                }
-            }
-        }
-    }
-}
-
-priv fn square(mut v: ui.View<Msg>, s: State, shown: chess.Position, checked: Option<u64>, at: u64, column: u64, p: Look) {
+/// The color of a square.
+priv fn State.tile(s: State, checked: Option<u64>, at: u64, p: Look) -> ui.Color {
     let is_light = (at / 8 + at % 8) % 2 == 1
     let is_last = s.last is .Some(m) && (m.from == at || m.to == at)
     let is_picked = s.selected == .Some(at)
     let is_king = checked == .Some(at)
-    let bg = if is_picked || is_king { p.picked } else if is_last { p.moved } else if is_light { p.light } else { p.page }
+    if is_picked || is_king { p.picked } else if is_last { p.moved } else if is_light { p.light } else { p.page }
+}
+
+priv fn square(mut v: ui.View<Msg>, s: State, checked: Option<u64>, at: u64, column: u64, p: Look) {
     v.stack_ix(column, ui.Box { w: .Fixed(SQUARE), h: .Fixed(SQUARE) }) { mut v =>
-        let is_near = v.is_hovered(v.scope_id().child("b"))
         v.button_box("b", chess.square_name(at), .Fill, .Fill,
-            v.style(ui.Style { bg: .Some(bg), color: .Some(ui.Color.clear()), transition: .Snap }), .Tap(at))
-        let has_landed = s.last is .Some(m) && m.to == at
-        let it = Print {
-            piece: shown.board[at], is_target: s.is_target(at)
-            is_near, age: if has_landed { s.age } else { REST }
-        }
-        if it.piece.is_none() && !it.is_target { return }
-        v.col("face", ui.Box { h: .Fill, justify: .Center }) { mut v =>
-            v.decorative()
-            print(mut v, it, SQUARE, p)
-        }
+            v.style(ui.Style { bg: .Some(s.tile(checked, at, p)), color: .Some(ui.Color.clear()), transition: .Snap }), .Tap(at))
     }
 }
 
@@ -107,7 +87,7 @@ priv fn board(mut v: ui.View<Msg>, s: State, p: Look) {
                 label(mut v, "rank", "${rank + 1}", MARGIN, 12.0, p)
                 for column in 0..8u64 {
                     let file = if s.is_flipped { 7 - column } else { column }
-                    square(mut v, s, shown, checked, rank * 8 + file, column, p)
+                    square(mut v, s, checked, rank * 8 + file, column, p)
                 }
             }
         }
@@ -159,11 +139,61 @@ priv fn player(mut v: ui.View<Msg>, key: str, s: State, color: chess.Color, p: L
     }
 }
 
+/// An image that the page draws above the squares. The `ui` package needs too much time to draw all these dots in
+/// each frame. Thus, the page keeps each image, and asks for its dots only if `rev` is new. Refer to `web/ink.js`.
+struct Image { rev: u64, x: f32, y: f32, art: Art }
+
+@derive(Copy)
+enum Art {
+    Piece(Print)
+    /// The blood that moves. The number is the position of the splash in the list.
+    Sparks(u64)
+}
+
+/// The images on the board, from the lowest to the highest: the blood that moves, the pieces, and the pieces that move.
+fn State.images(s: State) -> Vec<Image> {
+    let images: Vec<Image> = []
+    for i in 0..s.splashes.len() {
+        if s.now >= s.splashes[i].at { images.push(Image { rev: s.splashes[i].rev(s.now, s.is_flipped), x: 0.0, y: 0.0, art: .Sparks(i) }) }
+    }
+    let scene = s.scene()
+    for at in 0..64u64 {
+        let is_target = s.is_target(at)
+        if scene.board[at].is_none() && !is_target { continue }
+        let (x, y) = center(at, s.is_flipped)
+        let it = Print { piece: scene.board[at], is_target, is_near: s.pointer == .Some(at), age: s.age_at(at), wet: s.wet(at) }
+        images.push(Image { rev: it.rev(), x, y, art: .Piece(it) })
+    }
+    for (flight, pose) in s.movers() {
+        let it = Print { piece: .Some(flight.piece), is_target: false, is_near: false, age: s.age_at(flight.to), wet: s.wet(flight.to), scale: pose.scale }
+        images.push(Image { rev: it.rev(), x: pose.x, y: pose.y, art: .Piece(it) })
+    }
+    images
+}
+
+fn State.dots(s: State, art: Art) -> Vec<f32> {
+    match art {
+        .Piece(it) => it.dots()
+        .Sparks(i) => if i < s.splashes.len() { s.splashes[i].sparks(s.now, s.is_flipped) } else { [] }
+    }
+}
+
+/// The number of frames since a piece landed on a square.
+priv fn State.age_at(s: State, square: u64) -> u64 { if s.last is .Some(m) && m.to == square { s.age() } else { REST } }
+
+/// The square at a position in the window.
+fn State.square_below(s: State, x: f32, y: f32) -> Option<u64> {
+    let (dx, dy) = (x - MARGIN, y - STRIP)
+    if dx < 0.0 || dy < 0.0 || dx >= FIELD || dy >= FIELD { .None } else { .Some(square_at(dx, dy, s.is_flipped)) }
+}
+
 priv fn parts(mut v: ui.View<Msg>, s: State, p: Look) {
-    v.col("table", ui.Box { w: .Fixed(BOARD_W), h: .Fixed(BOARD_H) }) { mut v =>
-        player(mut v, "far", s, s.far_side(), p)
-        board(mut v, s, p)
-        player(mut v, "near", s, s.far_side().other(), p)
+    v.stack("table", ui.Box { w: .Fixed(BOARD_W), h: .Fixed(BOARD_H) }) { mut v =>
+        v.col("rows", ui.Box { h: .Fill }) { mut v =>
+            player(mut v, "far", s, s.far_side(), p)
+            board(mut v, s, p)
+            player(mut v, "near", s, s.far_side().other(), p)
+        }
     }
     panel(mut v, s, p)
 }

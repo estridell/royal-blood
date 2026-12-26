@@ -1,0 +1,61 @@
+/// The movement of the pieces. A knight jumps. Other pieces slide and become faster until they
+/// stop. All times are in milliseconds.
+namespace board
+
+/// The time after the arrival, during which the momentum of a piece decreases.
+const SETTLE: f32 = 320.0
+const JUMP: f32 = 250.0
+const JUMP_HEIGHT: f32 = 26.0
+
+/// A piece that moves.
+@derive(Copy)
+struct Flight { piece: chess.Piece, from: u64, to: u64, time: f32 }
+
+/// The center of a piece on the board, in points, and its size.
+@derive(Copy)
+struct Pose { x: f32, y: f32, scale: f32 = 1.0 }
+
+/// The center of a square on the board.
+fn center(square: u64, is_flipped: bool) -> (f32, f32) {
+    let column = if is_flipped { 7 - square % 8 } else { square % 8 }
+    let row = if is_flipped { square / 8 } else { 7 - square / 8 }
+    ((column.to_f32() + 0.5) * SQUARE, (row.to_f32() + 0.5) * SQUARE)
+}
+
+/// The direction from one square to a different square. Its length is 1.
+fn heading(from: u64, to: u64, is_flipped: bool) -> (f32, f32) {
+    let (x0, y0) = center(from, is_flipped)
+    let (x1, y1) = center(to, is_flipped)
+    let length = std.num.max(std.f32.hypot(x1 - x0, y1 - y0), 1.0)
+    ((x1 - x0) / length, (y1 - y0) / length)
+}
+
+fn Flight.new(piece: chess.Piece, from: u64, to: u64) -> Flight {
+    let (x0, y0) = center(from, false)
+    let (x1, y1) = center(to, false)
+    let squares = std.num.max(std.f32.abs(x1 - x0), std.f32.abs(y1 - y0)) / SQUARE
+    Flight { piece, from, to, time: if piece.kind is .Knight { JUMP } else { 150.0 + 26.0 * squares } }
+}
+
+fn Flight.pose(f: Flight, ms: f32, is_flipped: bool) -> Pose {
+    let (x0, y0) = center(f.from, is_flipped)
+    let (x1, y1) = center(f.to, is_flipped)
+    let is_jump = f.piece.kind is .Knight
+    if ms < f.time {
+        let t = std.num.max(ms, 0.0) / f.time
+        if is_jump {
+            let k = t * t * (3.0 - 2.0 * t)
+            let lift = 4.0 * t * (1.0 - t)
+            return Pose { x: x0 + (x1 - x0) * k, y: y0 + (y1 - y0) * k - JUMP_HEIGHT * lift, scale: 1.0 + 0.2 * lift }
+        }
+        let k = std.f32.pow(t, 2.3)
+        return Pose { x: x0 + (x1 - x0) * k, y: y0 + (y1 - y0) * k }
+    }
+    let late = ms - f.time
+    let rest = std.f32.exp(-late / 72.0)
+    if is_jump { return Pose { x: x1, y: y1, scale: 1.0 - 0.17 * rest * std.f32.sin(late / 34.0) } }
+    // The piece goes too far and then comes back.
+    let push = 14.0 * rest * std.f32.sin(late / 42.0)
+    let (dx, dy) = heading(f.from, f.to, is_flipped)
+    Pose { x: x1 + dx * push, y: y1 + dy * push }
+}
